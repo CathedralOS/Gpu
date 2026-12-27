@@ -1,0 +1,591 @@
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use metal/io.omg;
+use metal/objc.omg;
+use {omega}/language/core/float/float_operations.omg as floats;
+
+use gpu.omg;
+
+machine region(
+    texture: @|gpu|::Texture
+) -> |io|::Region {
+    mutable area: |io|::Region;
+    area.width = texture.width as u64;
+    area.height = texture.height as u64;
+    area.depth = 1;
+    area
+}
+
+machine fits(
+    texture: @|gpu|::Texture,
+    length: u64
+) -> bool8 {
+    texture.handle != 0 && texture.width > 0 && texture.height > 0 && texture.width <= 16384 && texture.height <= 16384 && (texture.width as u64) * (texture.height as u64) * 4u64 == length
+}
+
+machine function(
+    library: u64,
+    name: @[u8]
+) -> u64
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    let text: u64 = |objc|::string(name);
+    let handle: u64 = match library != 0 && text != 0 {
+        true -> |io|::Native::one(library, |objc|::selector("newFunctionWithName:\0"), text),
+        false -> 0u64
+    };
+    |objc|::release(text);
+    handle
+}
+
+machine color_attachment(
+    descriptor: u64
+) -> u64
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    let colors: u64 = |io|::Native::get(descriptor, |objc|::selector("colorAttachments\0"));
+    |io|::Native::one(colors, |objc|::selector("objectAtIndexedSubscript:\0"), 0)
+}
+
+// Retain the three autoreleased objects so passes may finish out of order.
+machine begin(
+    device: @|gpu|::Device,
+    pass: @mutable |gpu|::Pass,
+    target: u64,
+    drawable: u64,
+    pool: u64,
+    clear: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    let descriptor: u64 = |objc|::create("MTLRenderPassDescriptor\0");
+    let color: u64 = color_attachment(descriptor);
+    |io|::Native::set(color, |objc|::selector("setTexture:\0"), target);
+    |io|::Native::set(
+        color,
+        |objc|::selector("setLoadAction:\0"),
+        match clear {
+            true -> 2u64,
+            false -> 1u64
+        }
+    );
+    mutable transparent: |io|::ClearColor;
+    |io|::Native::clear(color, |objc|::selector("setClearColor:\0"), transparent);
+    |io|::Native::set(color, |objc|::selector("setStoreAction:\0"), 1);
+    let commands: u64 = |io|::Native::get(device.queue, |objc|::selector("commandBuffer\0"));
+    let encoder: u64 = match target != 0 && descriptor != 0 {
+        true -> |io|::Native::one(commands, |objc|::selector("renderCommandEncoderWithDescriptor:\0"), descriptor),
+        false -> 0u64
+    };
+    |objc|::release(descriptor);
+    match encoder != 0 {
+        true -> {
+            pass.commands = |io|::Native::get(commands, |objc|::selector("retain\0"));
+            pass.encoder = |io|::Native::get(encoder, |objc|::selector("retain\0"));
+            pass.drawable = |io|::Native::get(drawable, |objc|::selector("retain\0"));
+            pass.target = target;
+            pass.bound = false;
+        },
+        false -> {}
+    };
+    |io|::Native::drain(pool);
+    encoder != 0
+}
+
+machine finish(
+    pass: @mutable |gpu|::Pass,
+    commit: bool8,
+    wait: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    let completed: bool8 = match pass.encoder != 0 {
+        true -> {
+            let pool: u64 = |io|::Native::pool();
+            |io|::Native::act(pass.encoder, |objc|::selector("endEncoding\0"));
+            match commit {
+                true -> {
+                    match pass.drawable != 0 {
+                        true -> {
+                            |io|::Native::set(pass.commands, |objc|::selector("presentDrawable:\0"), pass.drawable);
+                        },
+                        false -> {}
+                    };
+                    |io|::Native::act(pass.commands, |objc|::selector("commit\0"));
+                },
+                false -> {}
+            };
+            let ok: bool8 = match commit && wait {
+                true -> {
+                    |io|::Native::act(pass.commands, |objc|::selector("waitUntilCompleted\0"));
+                    |io|::Native::get(pass.commands, |objc|::selector("status\0")) == 4
+                },
+                false -> true
+            };
+            |objc|::release(pass.encoder);
+            |objc|::release(pass.commands);
+            |objc|::release(pass.drawable);
+            |io|::Native::drain(pool);
+            pass.encoder = 0;
+            pass.commands = 0;
+            pass.drawable = 0;
+            pass.target = 0;
+            pass.bound = false;
+            ok
+        },
+        false -> false
+    };
+    completed
+}
+
+// The caller owns the NSView and must detach before destroying it.
+
+public Metal satisfies |gpu|::Graphics {
+    machine open(
+        device: @mutable |gpu|::Device
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let pool: u64 = |io|::Native::pool();
+        let opened: bool8 = match device.handle == 0 && device.queue == 0 {
+            true -> {
+                let handle: u64 = |io|::Native::device();
+                let queue: u64 = |io|::Native::get(handle, |objc|::selector("newCommandQueue\0"));
+                match queue != 0 {
+                    true -> {
+                        device.handle = handle;
+                        device.queue = queue;
+                        true
+                    },
+                    false -> {
+                        |objc|::release(handle);
+                        false
+                    }
+                }
+            },
+            false -> false
+        };
+        |io|::Native::drain(pool);
+        opened
+    }
+
+    machine close(
+        device: @mutable |gpu|::Device
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        |objc|::release(device.queue);
+        |objc|::release(device.handle);
+        device.queue = 0;
+        device.handle = 0;
+    }
+
+    machine create_texture(
+        device: @|gpu|::Device,
+        texture: @mutable |gpu|::Texture,
+        width: u32,
+        height: u32,
+        target: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let valid: bool8 = device.handle != 0 && texture.handle == 0 && width > 0 && width <= 16384 && height > 0 && height <= 16384;
+        let ready: bool8 = match valid {
+            true -> {
+                let descriptor: u64 = |objc|::create("MTLTextureDescriptor\0");
+                |io|::Native::set(descriptor, |objc|::selector("setWidth:\0"), width as u64);
+                |io|::Native::set(descriptor, |objc|::selector("setHeight:\0"), height as u64);
+                |io|::Native::set(
+                    descriptor,
+                    |objc|::selector("setPixelFormat:\0"),
+                    match target {
+                        true -> 80u64,
+                        false -> 70u64
+                    }
+                );
+                |io|::Native::set(
+                    descriptor,
+                    |objc|::selector("setUsage:\0"),
+                    match target {
+                        true -> 5u64,
+                        false -> 1u64
+                    }
+                );
+                |io|::Native::set(descriptor, |objc|::selector("setStorageMode:\0"), 0);
+                texture.handle = |io|::Native::one(device.handle, |objc|::selector("newTextureWithDescriptor:\0"), descriptor);
+                |objc|::release(descriptor);
+                texture.width = width;
+                texture.height = height;
+                texture.target = target;
+                texture.handle != 0
+            },
+            false -> false
+        };
+        ready
+    }
+
+    machine upload(
+        texture: @|gpu|::Texture,
+        rgba: @[u8]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let ok: bool8 = match !texture.target && fits(texture, rgba.length) && rgba.length > 0 {
+            true -> {
+                |io|::Native::upload(
+                    texture.handle,
+                    |objc|::selector("replaceRegion:mipmapLevel:withBytes:bytesPerRow:\0"),
+                    region(texture),
+                    0,
+                    address_of(@rgba[0]) as u64,
+                    (texture.width as u64) * 4u64
+                );
+                true
+            },
+            false -> false
+        };
+        ok
+    }
+
+    machine readback(
+        texture: @|gpu|::Texture,
+        bgra: @mutable [u8]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let ok: bool8 = match texture.target && fits(texture, bgra.length) && bgra.length > 0 {
+            true -> {
+                |io|::Native::read(
+                    texture.handle,
+                    |objc|::selector("getBytes:bytesPerRow:fromRegion:mipmapLevel:\0"),
+                    address_of(@mutable bgra[0]) as u64,
+                    (texture.width as u64) * 4u64,
+                    region(texture),
+                    0
+                );
+                true
+            },
+            false -> false
+        };
+        ok
+    }
+
+    machine destroy_texture(
+        texture: @mutable |gpu|::Texture
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        |objc|::release(texture.handle);
+        texture.handle = 0;
+    }
+
+    machine create_buffer(
+        device: @|gpu|::Device,
+        buffer: @mutable |gpu|::Buffer,
+        words: @[u32]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let ok: bool8 = match buffer.handle == 0 && device.handle != 0 && words.length > 0 && words.length <= 1073741824u64 {
+            true -> {
+                buffer.length = words.length * 4u64;
+                buffer.handle = |io|::Native::three(
+                    device.handle,
+                    |objc|::selector("newBufferWithBytes:length:options:\0"),
+                    address_of(@words[0]) as u64,
+                    buffer.length,
+                    0
+                );
+                buffer.handle != 0
+            },
+            false -> false
+        };
+        ok
+    }
+
+    machine destroy_buffer(
+        buffer: @mutable |gpu|::Buffer
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        |objc|::release(buffer.handle);
+        buffer.handle = 0;
+        buffer.length = 0;
+    }
+
+    machine create_pipeline(
+        device: @|gpu|::Device,
+        pipeline: @mutable |gpu|::Pipeline,
+        source: @[u8],
+        vertex: @[u8],
+        fragment: @[u8],
+        blend: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let pool: u64 = |io|::Native::pool();
+        let text: u64 = |objc|::string(source);
+        let library: u64 = match text != 0 && pipeline.handle == 0 && device.handle != 0 {
+            true -> |io|::Native::three(device.handle, |objc|::selector("newLibraryWithSource:options:error:\0"), text, 0, 0),
+            false -> 0u64
+        };
+        |objc|::release(text);
+        let vertex_function: u64 = function(library, vertex);
+        let fragment_function: u64 = function(library, fragment);
+        let ready: bool8 = match vertex_function != 0 && fragment_function != 0 {
+            true -> {
+                let descriptor: u64 = |objc|::create("MTLRenderPipelineDescriptor\0");
+                |io|::Native::set(descriptor, |objc|::selector("setVertexFunction:\0"), vertex_function);
+                |io|::Native::set(descriptor, |objc|::selector("setFragmentFunction:\0"), fragment_function);
+                let color: u64 = color_attachment(descriptor);
+                |io|::Native::set(color, |objc|::selector("setPixelFormat:\0"), 80);
+                match blend {
+                    true -> {
+                        |io|::Native::set(color, |objc|::selector("setBlendingEnabled:\0"), 1);
+                        |io|::Native::set(color, |objc|::selector("setSourceRGBBlendFactor:\0"), 4);
+                        |io|::Native::set(color, |objc|::selector("setDestinationRGBBlendFactor:\0"), 5);
+                        |io|::Native::set(color, |objc|::selector("setSourceAlphaBlendFactor:\0"), 1);
+                        |io|::Native::set(color, |objc|::selector("setDestinationAlphaBlendFactor:\0"), 5);
+                    },
+                    false -> {}
+                };
+                pipeline.handle = |io|::Native::two(device.handle, |objc|::selector("newRenderPipelineStateWithDescriptor:error:\0"), descriptor, 0);
+                |objc|::release(descriptor);
+                pipeline.handle != 0
+            },
+            false -> false
+        };
+        |objc|::release(vertex_function);
+        |objc|::release(fragment_function);
+        |objc|::release(library);
+        |io|::Native::drain(pool);
+        ready
+    }
+
+    machine destroy_pipeline(
+        pipeline: @mutable |gpu|::Pipeline
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        |objc|::release(pipeline.handle);
+        pipeline.handle = 0;
+    }
+
+    machine begin_pass(
+        device: @|gpu|::Device,
+        pass: @mutable |gpu|::Pass,
+        target: @|gpu|::Texture,
+        clear: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let ok: bool8 = match pass.encoder == 0 && target.handle != 0 && target.target && device.queue != 0 {
+            true -> begin(device, pass, target.handle, 0, |io|::Native::pool(), clear),
+            false -> false
+        };
+        ok
+    }
+
+    machine bind_pipeline(
+        pass: @mutable |gpu|::Pass,
+        pipeline: @|gpu|::Pipeline
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        pass.bound = pass.encoder != 0 && pipeline.handle != 0;
+        match pass.bound {
+            true -> {
+                |io|::Native::set(pass.encoder, |objc|::selector("setRenderPipelineState:\0"), pipeline.handle);
+            },
+            false -> {}
+        };
+        pass.bound
+    }
+
+    machine bind_texture(
+        pass: @mutable |gpu|::Pass,
+        slot: u32,
+        texture: @|gpu|::Texture
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let valid: bool8 = pass.encoder != 0 && slot < 16 && texture.handle != 0 && pass.target != texture.handle;
+        match valid {
+            true -> {
+                |io|::Native::pair(pass.encoder, |objc|::selector("setFragmentTexture:atIndex:\0"), texture.handle, slot as u64);
+            },
+            false -> {}
+        };
+        valid
+    }
+
+    machine bind_buffer(
+        pass: @mutable |gpu|::Pass,
+        slot: u32,
+        buffer: @|gpu|::Buffer,
+        offset: u64
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let valid: bool8 = pass.encoder != 0 && slot < 31 && buffer.handle != 0 && offset < buffer.length && offset % 4u64 == 0;
+        match valid {
+            true -> {
+                |io|::Native::triple(pass.encoder, |objc|::selector("setVertexBuffer:offset:atIndex:\0"), buffer.handle, offset, slot as u64);
+            },
+            false -> {}
+        };
+        valid
+    }
+
+    machine vertex_words(
+        pass: @mutable |gpu|::Pass,
+        slot: u32,
+        words: @[u32]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let ok: bool8 = match pass.encoder != 0 && slot < 31 && words.length > 0 && words.length <= 1024 {
+            true -> {
+                |io|::Native::triple(
+                    pass.encoder,
+                    |objc|::selector("setVertexBytes:length:atIndex:\0"),
+                    address_of(@words[0]) as u64,
+                    words.length * 4u64,
+                    slot as u64
+                );
+                true
+            },
+            false -> false
+        };
+        ok
+    }
+
+    machine draw(
+        pass: @mutable |gpu|::Pass,
+        first: u32,
+        vertices: u32,
+        instances: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let valid: bool8 = pass.encoder != 0 && pass.bound && vertices > 0 && instances > 0 && vertices <= 4294967295u32 - first;
+        match valid {
+            true -> {
+                |io|::Native::draw(
+                    pass.encoder,
+                    |objc|::selector("drawPrimitives:vertexStart:vertexCount:instanceCount:\0"),
+                    3,
+                    first as u64,
+                    vertices as u64,
+                    instances as u64
+                );
+            },
+            false -> {}
+        };
+        valid
+    }
+
+    machine submit(
+        pass: @mutable |gpu|::Pass,
+        wait: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        finish(pass, true, wait)
+    }
+
+    machine cancel(
+        pass: @mutable |gpu|::Pass
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        _ = finish(pass, false, false);
+    }
+
+    machine attach(
+        device: @|gpu|::Device,
+        surface: @mutable |gpu|::Surface,
+        view: u64,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let layer: u64 = match device.handle != 0 && view != 0 && surface.handle == 0 && width > 0 && height > 0 && width <= 16384 && height <= 16384 {
+            true -> |objc|::create("CAMetalLayer\0"),
+            false -> 0u64
+        };
+        match layer != 0 {
+            true -> {
+                |io|::Native::set(layer, |objc|::selector("setDevice:\0"), device.handle);
+                |io|::Native::set(layer, |objc|::selector("setPixelFormat:\0"), 80);
+                |io|::Native::set(view, |objc|::selector("setLayer:\0"), layer);
+                |io|::Native::set(view, |objc|::selector("setWantsLayer:\0"), 1);
+                |io|::Native::size(layer, |objc|::selector("setDrawableSize:\0"), |floats|::F64::from_u32(width), |floats|::F64::from_u32(height));
+                surface.handle = layer;
+                surface.view = view;
+            },
+            false -> {}
+        };
+        layer != 0
+    }
+
+    machine detach(
+        surface: @mutable |gpu|::Surface
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        match surface.handle != 0 {
+            true -> {
+                |io|::Native::set(surface.view, |objc|::selector("setWantsLayer:\0"), 0);
+                |io|::Native::set(surface.view, |objc|::selector("setLayer:\0"), 0);
+                |objc|::release(surface.handle);
+                surface.handle = 0;
+                surface.view = 0;
+            },
+            false -> {}
+        };
+    }
+
+    machine begin_surface(
+        device: @|gpu|::Device,
+        pass: @mutable |gpu|::Pass,
+        surface: @|gpu|::Surface
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let ok: bool8 = match pass.encoder == 0 && surface.handle != 0 && device.queue != 0 {
+            true -> {
+                let pool: u64 = |io|::Native::pool();
+                let drawable: u64 = |io|::Native::get(surface.handle, |objc|::selector("nextDrawable\0"));
+                let texture: u64 = |io|::Native::get(drawable, |objc|::selector("texture\0"));
+                begin(device, pass, texture, drawable, pool, true)
+            },
+            false -> false
+        };
+        ok
+    }
+
+    machine fragment_words(
+        pass: @mutable |gpu|::Pass,
+        slot: u32,
+        words: @[u32]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let ok: bool8 = match pass.encoder != 0 && slot < 31 && words.length > 0 && words.length <= 1024 {
+            true -> {
+                |io|::Native::triple(
+                    pass.encoder,
+                    |objc|::selector("setFragmentBytes:length:atIndex:\0"),
+                    address_of(@words[0]) as u64,
+                    words.length * 4u64,
+                    slot as u64
+                );
+                true
+            },
+            false -> false
+        };
+        ok
+    }
+}

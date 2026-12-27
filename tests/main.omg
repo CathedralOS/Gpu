@@ -1,0 +1,76 @@
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use {gpu}/gpu.omg;
+use {omega}/language/core/process/process_exit.omg as process;
+
+machine render(
+    device: @|gpu|::Device,
+    target: @|gpu|::Texture,
+    image: @|gpu|::Texture,
+    pipeline: @|gpu|::Pipeline,
+    offsets: @|gpu|::Buffer
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    mutable pass: |gpu|::Pass;
+    let encoded: bool8 = !|gpu|::Graphics::draw(@mutable pass, 0, 6, 2) && !|gpu|::Graphics::begin_pass(device, @mutable pass, image, true) && |gpu|::Graphics::begin_pass(
+        device,
+        @mutable pass,
+        target,
+        true
+    ) && !|gpu|::Graphics::begin_pass(device, @mutable pass, target, true) && !|gpu|::Graphics::draw(@mutable pass, 0, 6, 2) && |gpu|::Graphics::bind_pipeline(
+        @mutable pass,
+        pipeline
+    ) && !|gpu|::Graphics::bind_buffer(@mutable pass, 0, offsets, 8) && |gpu|::Graphics::bind_buffer(@mutable pass, 0, offsets, 0) && |gpu|::Graphics::bind_texture(
+        @mutable pass,
+        0,
+        image
+    ) && |gpu|::Graphics::draw(@mutable pass, 0, 6, 2);
+    let ok: bool8 = match encoded {
+        true -> |gpu|::Graphics::submit(@mutable pass, true) && !|gpu|::Graphics::submit(@mutable pass, true),
+        false -> {
+            |gpu|::Graphics::cancel(@mutable pass);
+            false
+        }
+    };
+    ok
+}
+
+public machine start()
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |process|::ProcessExit
+{
+    mutable device: |gpu|::Device;
+    mutable target: |gpu|::Texture;
+    mutable image: |gpu|::Texture;
+    mutable offsets: |gpu|::Buffer;
+    mutable pipeline: |gpu|::Pipeline;
+    let words: [u32; 2] = [0, 1];
+    let bytes: [u8; 4] = [240, 100, 20, 128];
+    mutable pixels: [u8; 8];
+    let shader: @[u8] = "#include <metal_stdlib>\nusing namespace metal;\nvertex float4 positions(uint index [[vertex_id]], uint instance [[instance_id]], constant uint* offsets [[buffer(0)]]) {\n    float2 corners[] = {float2(-1,-1),float2(1,-1),float2(-1,1),float2(-1,1),float2(1,-1),float2(1,1)};\n    float2 point = corners[index];\n    return float4(point.x * .5f - .5f + float(offsets[instance]),point.y,0,1);\n}\nfragment float4 shade(texture2d<float> image [[texture(0)]]) {\n    return image.read(uint2(0,0));\n}\n";
+    let result: i32 = match {
+        !|gpu|::Graphics::open(@mutable device) -> 1,
+        !|gpu|::Graphics::create_texture(@device, @mutable image, 1, 1, false) -> 2,
+        |gpu|::Graphics::upload(@image, @bytes[..3u64]) || !|gpu|::Graphics::upload(@image, @bytes[..]) -> 3,
+        !|gpu|::Graphics::create_texture(@device, @mutable target, 2, 1, true) -> 4,
+        !|gpu|::Graphics::create_buffer(@device, @mutable offsets, @words[..]) -> 5,
+        !|gpu|::Graphics::create_pipeline(@device, @mutable pipeline, shader, "positions", "shade", true) -> 6,
+        !render(@device, @target, @image, @pipeline, @offsets) -> 7,
+        |gpu|::Graphics::readback(@target, @mutable pixels[..7u64]) || !|gpu|::Graphics::readback(@target, @mutable pixels[..]) -> 8,
+        pixels[0] != 10 -> 11,
+        pixels[1] != 50 -> 12,
+        pixels[2] != 120 -> 13,
+        pixels[3] != 128 -> 14,
+        pixels[4] != 10 || pixels[5] != 50 || pixels[6] != 120 || pixels[7] != 128 -> 10,
+        _ -> 0
+    };
+    |gpu|::Graphics::destroy_pipeline(@mutable pipeline);
+    |gpu|::Graphics::destroy_buffer(@mutable offsets);
+    |gpu|::Graphics::destroy_texture(@mutable target);
+    |gpu|::Graphics::destroy_texture(@mutable image);
+    |gpu|::Graphics::close(@mutable device);
+    match result != 0 {
+        true -> |process|::ProcessExit::exit_process(result),
+        false -> {}
+    };
+}

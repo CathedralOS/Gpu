@@ -1,0 +1,63 @@
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use metal/io.omg;
+
+// All names are terminated literals. The runtime interns selectors.
+public machine selector(
+    name: @[u8]
+) -> u64
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    let result: u64 = match {
+        name.length > 1 && name[name.length - 1] == 0 -> |io|::Native::selector(address_of(@name[0]) as u64),
+        _ -> 0u64
+    };
+    result
+}
+
+public machine class_named(
+    name: @[u8]
+) -> u64
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    let result: u64 = match {
+        name.length > 1 && name[name.length - 1] == 0 -> |io|::Native::lookup(address_of(@name[0]) as u64),
+        _ -> 0u64
+    };
+    result
+}
+
+public machine release(
+    handle: u64
+)
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    |io|::Native::act(handle, selector("release\0"));
+}
+
+public machine create(
+    name: @[u8]
+) -> u64
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    |io|::Native::get(class_named(name), selector("new\0"))
+}
+
+public machine string(
+    bytes: @[u8]
+) -> u64
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    let result: u64 = match {
+        bytes.length == 0 -> 0u64,
+        _ ->
+            |io|::Native::three(
+                |io|::Native::get(class_named("NSString\0"), selector("alloc\0")),
+                selector("initWithBytes:length:encoding:\0"),
+                address_of(@bytes[0]) as u64,
+                bytes.length,
+                4
+            )
+    };
+    result
+}
