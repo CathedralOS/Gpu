@@ -130,6 +130,16 @@ public boundary trait Graphics {
     ) -> bool8
         reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
 
+    // Indices are u32 elements. First is an index position, not a byte offset.
+    machine draw_indexed(
+        pass: @mutable Pass,
+        indices: @Buffer,
+        first: u32,
+        count: u32,
+        instances: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
     machine draw(
         pass: @mutable Pass,
         first: u32,
@@ -149,6 +159,7 @@ public boundary trait Graphics {
     )
         reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
 
+    // The caller owns the view and must detach before destroying it.
     machine attach(
         device: @Device,
         surface: @mutable Surface,

@@ -103,7 +103,17 @@ machine finish(
         true -> {
             let pool: u64 = |io|::Native::pool();
             |io|::Native::act(pass.encoder, |objc|::selector("endEncoding\0"));
-            match commit {
+            // A synchronized offscreen submission promises CPU-visible pixels.
+            let prepared: bool8 = match commit && wait && pass.drawable == 0 && |io|::Native::get(pass.target, |objc|::selector("storageMode\0")) == 1 {
+                true -> {
+                    let blit: u64 = |io|::Native::get(pass.commands, |objc|::selector("blitCommandEncoder\0"));
+                    |io|::Native::set(blit, |objc|::selector("synchronizeResource:\0"), pass.target);
+                    |io|::Native::act(blit, |objc|::selector("endEncoding\0"));
+                    blit != 0
+                },
+                false -> true
+            };
+            match commit && prepared {
                 true -> {
                     match pass.drawable != 0 {
                         true -> {
@@ -115,7 +125,7 @@ machine finish(
                 },
                 false -> {}
             };
-            let ok: bool8 = match commit && wait {
+            let ok: bool8 = match commit && prepared && wait {
                 true -> {
                     |io|::Native::act(pass.commands, |objc|::selector("waitUntilCompleted\0"));
                     |io|::Native::get(pass.commands, |objc|::selector("status\0")) == 4
@@ -131,14 +141,12 @@ machine finish(
             pass.drawable = 0;
             pass.target = 0;
             pass.bound = false;
-            ok
+            ok && prepared
         },
         false -> false
     };
     completed
 }
-
-// The caller owns the NSView and must detach before destroying it.
 
 public Metal satisfies |gpu|::Graphics {
     machine open(
@@ -211,7 +219,16 @@ public Metal satisfies |gpu|::Graphics {
                         false -> 1u64
                     }
                 );
-                |io|::Native::set(descriptor, |objc|::selector("setStorageMode:\0"), 0);
+                // Shared on unified-memory Macs, managed on discrete GPUs.
+                let unified: bool8 = (|io|::Native::get(device.handle, |objc|::selector("hasUnifiedMemory\0")) & 255u64) != 0;
+                |io|::Native::set(
+                    descriptor,
+                    |objc|::selector("setStorageMode:\0"),
+                    match unified {
+                        true -> 0u64,
+                        false -> 1u64
+                    }
+                );
                 texture.handle = |io|::Native::one(device.handle, |objc|::selector("newTextureWithDescriptor:\0"), descriptor);
                 |objc|::release(descriptor);
                 texture.width = width;
@@ -458,6 +475,35 @@ public Metal satisfies |gpu|::Graphics {
             false -> false
         };
         ok
+    }
+
+    machine draw_indexed(
+        pass: @mutable |gpu|::Pass,
+        indices: @|gpu|::Buffer,
+        first: u32,
+        count: u32,
+        instances: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let offset: u64 = (first as u64) * 4u64;
+        let valid: bool8 = pass.encoder != 0 && pass.bound && indices.handle != 0 && count > 0 && instances > 0 && offset + (count as u64) * 4u64 <= indices.length;
+        match valid {
+            true -> {
+                |io|::Native::indexed(
+                    pass.encoder,
+                    |objc|::selector("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:\0"),
+                    3,
+                    count as u64,
+                    1,
+                    indices.handle,
+                    offset,
+                    instances as u64
+                );
+            },
+            false -> {}
+        };
+        valid
     }
 
     machine draw(

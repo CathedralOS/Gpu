@@ -109,6 +109,18 @@ public boundary trait Native {
     )
         reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
 
+    machine indexed(
+        receiver: u64,
+        selector: u64,
+        primitive: u64,
+        count: u64,
+        format: u64,
+        buffer: u64,
+        offset: u64,
+        instances: u64
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
     machine draw(
         receiver: u64,
         selector: u64,
