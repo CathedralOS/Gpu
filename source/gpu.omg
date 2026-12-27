@@ -1,0 +1,190 @@
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+
+public data Device {
+    handle: u64;
+    queue: u64;
+}
+public data Texture {
+    handle: u64;
+    width: u32;
+    height: u32;
+    target: bool8;
+}
+public data Pipeline {
+    handle: u64;
+}
+public data Buffer {
+    handle: u64;
+    length: u64;
+}
+public data Surface {
+    handle: u64;
+    view: u64;
+}
+public data Pass {
+    commands: u64;
+    encoder: u64;
+    drawable: u64;
+    target: u64;
+    bound: bool8;
+}
+
+public boundary trait Graphics {
+    machine open(
+        device: @mutable Device
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine close(
+        device: @mutable Device
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine create_texture(
+        device: @Device,
+        texture: @mutable Texture,
+        width: u32,
+        height: u32,
+        target: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine upload(
+        texture: @Texture,
+        rgba: @[u8]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine readback(
+        texture: @Texture,
+        bgra: @mutable [u8]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine destroy_texture(
+        texture: @mutable Texture
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine create_buffer(
+        device: @Device,
+        buffer: @mutable Buffer,
+        words: @[u32]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine destroy_buffer(
+        buffer: @mutable Buffer
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine create_pipeline(
+        device: @Device,
+        pipeline: @mutable Pipeline,
+        source: @[u8],
+        vertex: @[u8],
+        fragment: @[u8],
+        blend: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine destroy_pipeline(
+        pipeline: @mutable Pipeline
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine begin_pass(
+        device: @Device,
+        pass: @mutable Pass,
+        target: @Texture,
+        clear: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine bind_pipeline(
+        pass: @mutable Pass,
+        pipeline: @Pipeline
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine bind_texture(
+        pass: @mutable Pass,
+        slot: u32,
+        texture: @Texture
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine bind_buffer(
+        pass: @mutable Pass,
+        slot: u32,
+        buffer: @Buffer,
+        offset: u64
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine vertex_words(
+        pass: @mutable Pass,
+        slot: u32,
+        words: @[u32]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    // Indices are u32 elements. First is an index position, not a byte offset.
+    machine draw_indexed(
+        pass: @mutable Pass,
+        indices: @Buffer,
+        first: u32,
+        count: u32,
+        instances: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine draw(
+        pass: @mutable Pass,
+        first: u32,
+        vertices: u32,
+        instances: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine submit(
+        pass: @mutable Pass,
+        wait: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine cancel(
+        pass: @mutable Pass
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    // The caller owns the view and must detach before destroying it.
+    machine attach(
+        device: @Device,
+        surface: @mutable Surface,
+        view: u64,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine detach(
+        surface: @mutable Surface
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine begin_surface(
+        device: @Device,
+        pass: @mutable Pass,
+        surface: @Surface
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine fragment_words(
+        pass: @mutable Pass,
+        slot: u32,
+        words: @[u32]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+}

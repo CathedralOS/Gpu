@@ -1,0 +1,161 @@
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use {omega}/language/core/memory/c_layout.omg;
+data Box3D {
+    left: u64;
+    top: u64;
+    front: u64;
+    width: u64;
+    height: u64;
+    depth: u64;
+}
+public data Region = |c_layout|::CLayout<Box3D>;
+data Channels {
+    red: f64;
+    green: f64;
+    blue: f64;
+    alpha: f64;
+}
+public data ClearColor = |c_layout|::CLayout<Channels>;
+
+public boundary trait Native {
+    machine clear(
+        receiver: u64,
+        selector: u64,
+        color: ClearColor
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine device(
+    ) -> u64
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine pool(
+    ) -> u64
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine drain(
+        token: u64
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine lookup(
+        name: u64
+    ) -> u64
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine selector(
+        name: u64
+    ) -> u64
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine get(
+        receiver: u64,
+        selector: u64
+    ) -> u64
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine one(
+        receiver: u64,
+        selector: u64,
+        value: u64
+    ) -> u64
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine two(
+        receiver: u64,
+        selector: u64,
+        first: u64,
+        second: u64
+    ) -> u64
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine three(
+        receiver: u64,
+        selector: u64,
+        first: u64,
+        second: u64,
+        third: u64
+    ) -> u64
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine act(
+        receiver: u64,
+        selector: u64
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine set(
+        receiver: u64,
+        selector: u64,
+        value: u64
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine pair(
+        receiver: u64,
+        selector: u64,
+        first: u64,
+        second: u64
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine triple(
+        receiver: u64,
+        selector: u64,
+        first: u64,
+        second: u64,
+        third: u64
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine indexed(
+        receiver: u64,
+        selector: u64,
+        primitive: u64,
+        count: u64,
+        format: u64,
+        buffer: u64,
+        offset: u64,
+        instances: u64
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine draw(
+        receiver: u64,
+        selector: u64,
+        primitive: u64,
+        start: u64,
+        count: u64,
+        instances: u64
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine size(
+        receiver: u64,
+        selector: u64,
+        width: f64,
+        height: f64
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine upload(
+        receiver: u64,
+        selector: u64,
+        region: Region,
+        level: u64,
+        bytes: u64,
+        stride: u64
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine read(
+        receiver: u64,
+        selector: u64,
+        bytes: u64,
+        stride: u64,
+        region: Region,
+        level: u64
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+}

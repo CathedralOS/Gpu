@@ -1,0 +1,54 @@
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use gpu.omg;
+use {omega}/language/core/collections/slice.omg as slices;
+
+// Compile source embedded as one literal per line. Place line breaks in
+// scratch so a compiler diagnostic can refer to the original line number.
+public machine compile(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    vertex: @[u8],
+    fragment: @[u8],
+    blend: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+{
+    let count: u64 = join(lines, scratch, 0, 0);
+    let ok: bool8 = match count != 0 && count <= scratch.length {
+        true -> |gpu|::Graphics::create_pipeline(device, pipeline, @scratch[..count], vertex, fragment, blend),
+        false -> false
+    };
+    ok
+}
+
+machine join(
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    index: u64,
+    used: u64
+) -> u64
+    requires index <= lines.length && used <= scratch.length
+    terminates by lines.length - index
+{
+    let next: u64 = match index < lines.length {
+        true -> {
+            let line: @[u8] = lines[index];
+            match line.length < scratch.length - used && |slices|::copy_bytes_range(line, scratch, 0, used, line.length) {
+                true -> {
+                    scratch[used + line.length] = 10;
+                    used + line.length + 1
+                },
+                false -> 0u64
+            }
+        },
+        false -> 0u64
+    };
+    transition {
+        index == lines.length -> used,
+        next == 0 || next > scratch.length -> 0u64,
+        _ -> join(lines, scratch, index + 1, next)
+    }
+}
