@@ -1,0 +1,134 @@
+use {omega}/language/core/memory/unsafe.omg;
+use providers/metal/io.omg;
+use providers/metal/objc.omg;
+use providers/metal/metal.omg;
+use gpu.omg;
+use {omega}/language/core/collections/slice.omg as slices;
+
+// Compile source embedded as one literal per line. Place line breaks in
+// scratch so a compiler diagnostic can refer to the original line number.
+public machine compile(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    vertex: @[u8],
+    fragment: @[u8],
+    layout: |gpu|::Layout,
+    blend: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let count: u64 = join(lines, scratch, 0, 0);
+    let ok: bool8 = match device.queue != 0 && pipeline.handle == 0 && layout.vertices < 2147483648u32 && layout.fragments < 2147483648u32 && layout.textures < 65536
+            && count != 0 && count <= scratch.length {
+        true -> create_pipeline(device, pipeline, @scratch[..count], vertex, fragment, blend),
+        false -> false
+    };
+    match ok {
+        true -> {
+            pipeline.layout = layout;
+        },
+        false -> {}
+    };
+    ok
+}
+
+machine join(
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    index: u64,
+    used: u64
+) -> u64
+    requires index <= lines.length && used <= scratch.length
+    terminates by lines.length - index
+{
+    let next: u64 = match index < lines.length {
+        true -> {
+            let line: @[u8] = lines[index];
+            match line.length < scratch.length - used && |slices|::copy_bytes_range(line, scratch, 0, used, line.length) {
+                true -> {
+                    scratch[used + line.length] = 10;
+                    used + line.length + 1
+                },
+                false -> 0u64
+            }
+        },
+        false -> 0u64
+    };
+    transition {
+        index == lines.length -> used,
+        next == 0 || next > scratch.length -> 0u64,
+        _ -> join(lines, scratch, index + 1, next)
+    }
+}
+
+machine function(
+    library: u64,
+    name: @[u8]
+) -> u64
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let text: u64 = |objc|::string(name);
+    let handle: u64 = match library != 0 && text != 0 {
+        true -> |io|::Native::one(library, |objc|::selector("newFunctionWithName:\0"), text),
+        false -> 0u64
+    };
+    |objc|::release(text);
+    handle
+}
+
+machine create_pipeline(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    source: @[u8],
+    vertex: @[u8],
+    fragment: @[u8],
+    blend: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let pool: u64 = |io|::Native::pool();
+    let text: u64 = |objc|::string(source);
+    let library: u64 = match text != 0 && pipeline.handle == 0 && device.handle != 0 {
+        true -> |io|::Native::three(device.handle, |objc|::selector("newLibraryWithSource:options:error:\0"), text, 0, 0),
+        false -> 0u64
+    };
+    |objc|::release(text);
+    let vertex_function: u64 = function(library, vertex);
+    let fragment_function: u64 = function(library, fragment);
+    let ready: bool8 = match vertex_function != 0 && fragment_function != 0 {
+        true -> {
+            let descriptor: u64 = |objc|::create("MTLRenderPipelineDescriptor\0");
+            |io|::Native::set(descriptor, |objc|::selector("setVertexFunction:\0"), vertex_function);
+            |io|::Native::set(descriptor, |objc|::selector("setFragmentFunction:\0"), fragment_function);
+            let color: u64 = |metal|::color_attachment(descriptor);
+            |io|::Native::set(color, |objc|::selector("setPixelFormat:\0"), 80);
+            match blend {
+                true -> {
+                    |io|::Native::set(color, |objc|::selector("setBlendingEnabled:\0"), 1);
+                    |io|::Native::set(color, |objc|::selector("setSourceRGBBlendFactor:\0"), 4);
+                    |io|::Native::set(color, |objc|::selector("setDestinationRGBBlendFactor:\0"), 5);
+                    |io|::Native::set(color, |objc|::selector("setSourceAlphaBlendFactor:\0"), 1);
+                    |io|::Native::set(color, |objc|::selector("setDestinationAlphaBlendFactor:\0"), 5);
+                },
+                false -> {}
+            };
+            pipeline.handle = |io|::Native::two(device.handle, |objc|::selector("newRenderPipelineStateWithDescriptor:error:\0"), descriptor, 0);
+            |objc|::release(descriptor);
+            match pipeline.handle != 0 {
+                true -> {
+                    pipeline.owner = |io|::Native::get(device.queue, |objc|::selector("retain\0"));
+                    true
+                },
+                false -> false
+            }
+        },
+        false -> false
+    };
+    |objc|::release(vertex_function);
+    |objc|::release(fragment_function);
+    |objc|::release(library);
+    |io|::Native::drain(pool);
+    ready
+}

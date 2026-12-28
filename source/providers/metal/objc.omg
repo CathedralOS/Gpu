@@ -1,12 +1,11 @@
 use {omega}/language/core/memory/unsafe.omg;
-use {omega}/language/core/authority/presentation_authority.omg as presentation;
-use metal/io.omg;
+use providers/metal/io.omg;
 
 // All names are terminated literals. The runtime interns selectors.
 public machine selector(
     name: @[u8]
 ) -> u64
-    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    reaches |unsafe|::ForeignCodeExecution
 {
     let result: u64 = match {
         name.length > 1 && name[name.length - 1] == 0 -> |io|::Native::selector(address_of(@name[0]) as u64),
@@ -18,7 +17,7 @@ public machine selector(
 public machine class_named(
     name: @[u8]
 ) -> u64
-    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    reaches |unsafe|::ForeignCodeExecution
 {
     let result: u64 = match {
         name.length > 1 && name[name.length - 1] == 0 -> |io|::Native::lookup(address_of(@name[0]) as u64),
@@ -30,7 +29,7 @@ public machine class_named(
 public machine release(
     handle: u64
 )
-    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    reaches |unsafe|::ForeignCodeExecution
 {
     |io|::Native::act(handle, selector("release\0"));
 }
@@ -38,7 +37,7 @@ public machine release(
 public machine create(
     name: @[u8]
 ) -> u64
-    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    reaches |unsafe|::ForeignCodeExecution
 {
     |io|::Native::get(class_named(name), selector("new\0"))
 }
@@ -46,7 +45,7 @@ public machine create(
 public machine string(
     bytes: @[u8]
 ) -> u64
-    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    reaches |unsafe|::ForeignCodeExecution
 {
     let result: u64 = match {
         bytes.length == 0 -> 0u64,

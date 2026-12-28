@@ -1,0 +1,89 @@
+use {omega}/language/core/memory/unsafe.omg;
+use gpu.omg;
+use providers/backend.omg;
+use recording.omg;
+use contracts/commands.omg;
+
+// Offscreen work always completes before making a target CPU-readable.
+public machine begin(
+    device: @|gpu|::Device,
+    pass: @mutable |recording|::Pass,
+    target: @mutable |gpu|::Texture,
+    clear: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    pass.fault = match {
+        pass.state.owner != 0 || target.pending -> |gpu|::Fault::Busy,
+        device.queue == 0 || target.handle == 0 || !target.target -> |gpu|::Fault::InvalidResource,
+        device.queue != target.owner -> |gpu|::Fault::WrongDevice,
+        !clear && !target.ready -> |gpu|::Fault::Uninitialized,
+        !|backend|::Encoder::begin_pass(device, @mutable pass.stream, target, clear) -> |gpu|::Fault::ProviderFailed,
+        _ -> {
+            mutable state: |commands|::State;
+            state.owner = device.queue;
+            state.target = target.handle;
+            pass.state = state;
+            pass.poisoned = false;
+            target.pending = true;
+            |gpu|::Fault::None
+        }
+    };
+    |gpu|::succeeded(pass.fault)
+}
+
+public machine complete(
+    pass: @mutable |recording|::Pass,
+    target: @mutable |gpu|::Texture
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    finish(pass, target, true)
+}
+
+public machine cancel(
+    pass: @mutable |recording|::Pass,
+    target: @mutable |gpu|::Texture
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    finish(pass, target, false)
+}
+
+machine finish(
+    pass: @mutable |recording|::Pass,
+    target: @mutable |gpu|::Texture,
+    commit: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let ok: bool8 = match {
+        pass.state.owner == 0 -> {
+            pass.fault = |gpu|::Fault::Inactive;
+            false
+        },
+        pass.state.surface || !target.pending || pass.state.target != target.handle || pass.state.owner != target.owner -> {
+            pass.fault = |gpu|::Fault::WrongTarget;
+            false
+        },
+        _ -> {
+            target.pending = false;
+            pass.state.owner = 0;
+            match commit && !pass.poisoned {
+                true -> {
+                    target.ready = |backend|::Encoder::complete(@mutable pass.stream);
+                    pass.fault = match target.ready {
+                        true -> |gpu|::Fault::None,
+                        false -> |gpu|::Fault::ProviderFailed
+                    };
+                    target.ready
+                },
+                false -> {
+                    |backend|::Encoder::discard(@mutable pass.stream);
+                    !commit
+                }
+            }
+        }
+    };
+    ok
+}

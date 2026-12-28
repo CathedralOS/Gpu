@@ -1,0 +1,13 @@
+use {gpu}/gpu.omg;
+use {omega}/language/core/process/process_exit.omg as process;
+
+public machine start()
+    reaches |process|::ProcessExit
+{
+    mutable device: |gpu|::Device;
+    // An application depending on gpu alone cannot inspect provider storage.
+    match device.queue != 0 {
+        true -> |process|::ProcessExit::exit_process(1),
+        false -> {}
+    };
+}

@@ -1,0 +1,126 @@
+use {omega}/language/core/memory/unsafe.omg;
+use gpu.omg;
+use providers/backend.omg;
+use contracts/commands.omg;
+use {gpu_storage}/storage.omg;
+use validation.omg;
+
+public data Pass = |storage|::Pass<|gpu|::Layout, |gpu|::Fault>;
+
+public machine fault(
+    pass: @Pass
+) -> |gpu|::Fault {
+    pass.fault
+}
+
+public machine failed_index(
+    pass: @Pass
+) -> u64 {
+    pass.failed_index
+}
+
+// Direct encoding avoids the second traversal for one command.
+public machine record(
+    pass: @mutable Pass,
+    command: |commands|::Command
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    pass.failed_index = 0;
+    pass.fault = match pass.poisoned {
+        true -> |gpu|::Fault::ProviderFailed,
+        false -> |validation|::step(@mutable pass.state, command)
+    };
+    let ok: bool8 = match {
+        !|gpu|::succeeded(pass.fault) -> false,
+        |backend|::Encoder::encode(@pass.stream, command) -> true,
+        _ -> {
+            pass.poisoned = true;
+            pass.fault = |gpu|::Fault::ProviderFailed;
+            false
+        }
+    };
+    ok
+}
+
+// A rejected list has no native side effects. Validate against a snapshot,
+// then encode the same borrowed commands without copying their payloads.
+public machine batch(
+    pass: @mutable Pass,
+    list: @[|commands|::Command]
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    mutable next: |commands|::State = pass.state;
+    pass.failed_index = 0;
+    pass.fault = match {
+        pass.poisoned -> |gpu|::Fault::ProviderFailed,
+        pass.state.owner == 0 -> |gpu|::Fault::Inactive,
+        _ -> check(@mutable next, list, 0, @mutable pass.failed_index)
+    };
+    let ok: bool8 = match {
+        !|gpu|::succeeded(pass.fault) -> false,
+        encode(@pass.stream, list, 0, @mutable pass.failed_index) -> {
+            pass.state = next;
+            true
+        },
+        _ -> {
+            pass.poisoned = true;
+            pass.fault = |gpu|::Fault::ProviderFailed;
+            false
+        }
+    };
+    ok
+}
+
+machine check(
+    state: @mutable |commands|::State,
+    list: @[|commands|::Command],
+    position: u64,
+    failed: @mutable u64
+) -> |gpu|::Fault
+    requires position <= list.length
+    terminates by list.length - position
+{
+    let fault: |gpu|::Fault = match position < list.length {
+        true -> |validation|::step(state, list[position]),
+        false -> |gpu|::Fault::None
+    };
+    match !|gpu|::succeeded(fault) {
+        true -> {
+            $failed = position;
+        },
+        false -> {}
+    };
+    let accepted: bool8 = |gpu|::succeeded(fault);
+    transition position < list.length && accepted {
+        true -> check(state, list, position + 1, failed),
+        false -> fault
+    }
+}
+
+machine encode(
+    stream: @|storage|::Stream,
+    list: @[|commands|::Command],
+    position: u64,
+    failed: @mutable u64
+) -> bool8
+    requires position <= list.length
+    terminates by list.length - position
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let ok: bool8 = match position < list.length {
+        true -> |backend|::Encoder::encode(stream, list[position]),
+        false -> true
+    };
+    match !ok {
+        true -> {
+            $failed = position;
+        },
+        false -> {}
+    };
+    transition position < list.length && ok {
+        true -> encode(stream, list, position + 1, failed),
+        false -> ok
+    }
+}
