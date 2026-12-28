@@ -1,0 +1,19 @@
+use {gpu_storage}/storage.omg;
+use gpu.omg;
+
+// A list borrows its resources and inline payloads only through encoding.
+public data Command<'frame> [copy] {
+    case Pipeline(pipeline: @'frame |gpu|::Pipeline);
+    case Texture(slot: u32, texture: @'frame |gpu|::Texture);
+    case Buffer(slot: u32, buffer: @'frame |gpu|::Buffer, offset: u64);
+    case VertexWords(slot: u32, words: @'frame [u32]);
+    case FragmentWords(slot: u32, words: @'frame [u32]);
+    case Draw(first: u32, count: u32, instances: u32);
+    case Indexed(indices: @'frame |gpu|::Buffer, first: u32, count: u32, instances: u32);
+}
+
+public data State = |storage|::State<|gpu|::Layout>;
+
+public const BUFFER_SLOTS: u32 = 31;
+public const TEXTURE_SLOTS: u32 = 16;
+public const INLINE_WORDS: u64 = 1024;

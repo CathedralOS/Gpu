@@ -1,0 +1,102 @@
+use {omega}/language/core/memory/unsafe.omg;
+use gpu.omg;
+use providers/backend.omg;
+use {omega}/language/core/authority/presentation_authority.omg as authority;
+use recording.omg;
+use contracts/commands.omg;
+use validation.omg;
+
+public machine attach(
+    device: @|gpu|::Device,
+    surface: @mutable |gpu|::Surface,
+    view: u64,
+    width: u32,
+    height: u32
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution + |authority|::SurfacePresentation
+{
+    device.queue != 0 && surface.handle == 0 && view != 0 && |validation|::extent(width, height) && |backend|::Presentation::attach(
+        device,
+        surface,
+        view,
+        width,
+        height
+    )
+}
+
+public machine detach(
+    surface: @mutable |gpu|::Surface
+)
+    reaches |unsafe|::ForeignCodeExecution + |authority|::SurfacePresentation
+{
+    |backend|::Presentation::detach(surface);
+}
+
+public machine begin(
+    device: @|gpu|::Device,
+    pass: @mutable |recording|::Pass,
+    surface: @|gpu|::Surface
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution + |authority|::SurfacePresentation
+{
+    pass.fault = match {
+        pass.state.owner != 0 -> |gpu|::Fault::Busy,
+        device.queue == 0 || surface.handle == 0 -> |gpu|::Fault::InvalidResource,
+        device.queue != surface.owner -> |gpu|::Fault::WrongDevice,
+        !|backend|::Presentation::begin_surface(device, @mutable pass.stream, surface) -> |gpu|::Fault::ProviderFailed,
+        _ -> {
+            mutable state: |commands|::State;
+            state.owner = device.queue;
+            state.surface = true;
+            state.target = surface.handle;
+            pass.state = state;
+            pass.poisoned = false;
+            |gpu|::Fault::None
+        }
+    };
+    |gpu|::succeeded(pass.fault)
+}
+
+public machine present(
+    pass: @mutable |recording|::Pass
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution + |authority|::SurfacePresentation
+{
+    let ok: bool8 = match {
+        pass.state.owner == 0 -> {
+            pass.fault = |gpu|::Fault::Inactive;
+            false
+        },
+        !pass.state.surface -> {
+            pass.fault = |gpu|::Fault::WrongTarget;
+            false
+        },
+        pass.poisoned -> {
+            cancel(pass);
+            false
+        },
+        _ -> {
+            pass.state.owner = 0;
+            pass.fault = match |backend|::Presentation::present(@mutable pass.stream) {
+                true -> |gpu|::Fault::None,
+                false -> |gpu|::Fault::ProviderFailed
+            };
+            |gpu|::succeeded(pass.fault)
+        }
+    };
+    ok
+}
+
+public machine cancel(
+    pass: @mutable |recording|::Pass
+)
+    reaches |unsafe|::ForeignCodeExecution + |authority|::SurfacePresentation
+{
+    match pass.state.owner != 0 && pass.state.surface {
+        true -> {
+            |backend|::Encoder::discard(@mutable pass.stream);
+            pass.state.owner = 0;
+        },
+        false -> {}
+    };
+}

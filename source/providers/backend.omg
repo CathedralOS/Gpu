@@ -1,0 +1,114 @@
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use gpu.omg;
+use {gpu_storage}/storage.omg;
+use contracts/commands.omg;
+
+public boundary trait Resources {
+    machine open(
+        device: @mutable |gpu|::Device
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine close(
+        device: @mutable |gpu|::Device
+    )
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine create_texture(
+        device: @|gpu|::Device,
+        texture: @mutable |gpu|::Texture,
+        width: u32,
+        height: u32,
+        target: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine upload(
+        texture: @|gpu|::Texture,
+        rgba: @[u8]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine readback(
+        texture: @|gpu|::Texture,
+        bgra: @mutable [u8]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine destroy_texture(
+        texture: @mutable |gpu|::Texture
+    )
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine create_buffer(
+        device: @|gpu|::Device,
+        buffer: @mutable |gpu|::Buffer,
+        words: @[u32]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine destroy_buffer(
+        buffer: @mutable |gpu|::Buffer
+    )
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine destroy_pipeline(
+        pipeline: @mutable |gpu|::Pipeline
+    )
+        reaches |unsafe|::ForeignCodeExecution;
+}
+
+public boundary trait Encoder {
+    machine begin_pass(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        target: @|gpu|::Texture,
+        clear: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine encode(
+        stream: @|storage|::Stream,
+        command: |commands|::Command
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine complete(
+        stream: @mutable |storage|::Stream
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine discard(
+        stream: @mutable |storage|::Stream
+    )
+        reaches |unsafe|::ForeignCodeExecution;
+}
+
+public boundary trait Presentation {
+    machine attach(
+        device: @|gpu|::Device,
+        surface: @mutable |gpu|::Surface,
+        view: u64,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine detach(
+        surface: @mutable |gpu|::Surface
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine begin_surface(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        surface: @|gpu|::Surface
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine present(
+        stream: @mutable |storage|::Stream
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+}

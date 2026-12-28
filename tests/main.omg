@@ -1,51 +1,89 @@
-use {gpu}/shader.omg as shaders;
+use {gpu}/resources.omg;
+use {gpu}/recording.omg;
+use {gpu}/contracts/commands.omg;
+use {gpu}/submission.omg;
+use {gpu}/providers/metal/shader.omg as shaders;
 use {omega}/language/core/memory/unsafe.omg;
-use {omega}/language/core/authority/presentation_authority.omg as presentation;
 use {gpu}/gpu.omg;
 use {omega}/language/core/process/process_exit.omg as process;
 
 machine render(
     device: @|gpu|::Device,
-    target: @|gpu|::Texture,
-    image: @|gpu|::Texture,
+    target: @mutable |gpu|::Texture,
+    image: @mutable |gpu|::Texture,
     pipeline: @|gpu|::Pipeline,
     offsets: @|gpu|::Buffer,
     indices: @|gpu|::Buffer
 ) -> bool8
-    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    reaches |unsafe|::ForeignCodeExecution
 {
-    mutable pass: |gpu|::Pass;
-    let encoded: bool8 = !|gpu|::Graphics::draw(@mutable pass, 0, 6, 2) && !|gpu|::Graphics::begin_pass(device, @mutable pass, image, true) && |gpu|::Graphics::begin_pass(
+    mutable pass: |recording|::Pass;
+    let draw: |commands|::Command = |commands|::Command::Draw { first: 0, count: 6, instances: 2 };
+    let pipeline_bind: |commands|::Command = |commands|::Command::Pipeline { pipeline: pipeline };
+    let invalid: [|commands|::Command; 2] = [pipeline_bind, draw];
+    let refused: bool8 = !|submission|::begin(device, @mutable pass, image, true);
+    let valid: [|commands|::Command; 4] = [
+        pipeline_bind,
+        |commands|::Command::Buffer { slot: 0, buffer: offsets, offset: 0 },
+        |commands|::Command::Texture { slot: 0, texture: image },
+        |commands|::Command::Indexed { indices: indices, first: 0, count: 6, instances: 2 }
+    ];
+    let encoded: bool8 = !|recording|::record(@mutable pass, draw) && refused && !|submission|::begin(device, @mutable pass, target, false) && |submission|::begin(
         device,
         @mutable pass,
         target,
         true
-    ) && !|gpu|::Graphics::begin_pass(device, @mutable pass, target, true) && !|gpu|::Graphics::draw(@mutable pass, 0, 6, 2) && |gpu|::Graphics::bind_pipeline(
+    ) && !|submission|::begin(device, @mutable pass, target, true) && !|resources|::destroy_texture(target) && !|recording|::batch(@mutable pass, @invalid[..])
+        && |recording|::failed_index(@pass) == 1 && !|recording|::record(@mutable pass, draw) && (
+        match |recording|::fault(@pass) {
+            |gpu|::Fault::MissingPipeline -> true,
+            _ -> false
+        }
+    ) && |recording|::record(@mutable pass, pipeline_bind) && !|recording|::record(
         @mutable pass,
-        pipeline
-    ) && !|gpu|::Graphics::bind_buffer(@mutable pass, 0, offsets, 8) && |gpu|::Graphics::bind_buffer(@mutable pass, 0, offsets, 0) && |gpu|::Graphics::bind_texture(
+        |commands|::Command::Buffer { slot: 0, buffer: offsets, offset: 8 }
+    ) && |recording|::record(@mutable pass, |commands|::Command::Buffer { slot: 0, buffer: offsets, offset: 0 }) && |recording|::record(
         @mutable pass,
-        0,
-        image
-    ) && !|gpu|::Graphics::bind_texture(@mutable pass, 0, target) && !|gpu|::Graphics::draw_indexed(@mutable pass, indices, 1, 6, 2) && |gpu|::Graphics::draw_indexed(
+        |commands|::Command::Texture { slot: 0, texture: image }
+    ) && !|recording|::record(@mutable pass, |commands|::Command::Texture { slot: 0, texture: target }) && !|recording|::record(
         @mutable pass,
-        indices,
-        0,
-        6,
-        2
-    );
+        |commands|::Command::Indexed { indices: indices, first: 1, count: 6, instances: 2 }
+    ) && |recording|::batch(@mutable pass, @valid[..]);
     let ok: bool8 = match encoded {
-        true -> |gpu|::Graphics::submit(@mutable pass, true) && !|gpu|::Graphics::submit(@mutable pass, true),
+        true -> |submission|::complete(@mutable pass, target) && !|submission|::complete(@mutable pass, target),
         false -> {
-            |gpu|::Graphics::cancel(@mutable pass);
+            _ = |submission|::cancel(@mutable pass, target);
             false
         }
     };
     ok
 }
 
+machine lifecycle(
+    device: @|gpu|::Device,
+    target: @mutable |gpu|::Texture,
+    image: @mutable |gpu|::Texture
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    mutable other: |gpu|::Device;
+    mutable pass: |recording|::Pass;
+    mutable pixels: [u8; 8];
+    let checked: bool8 = |resources|::open(@mutable other) && !|submission|::begin(@other, @mutable pass, target, true) && (
+        match |recording|::fault(@pass) {
+            |gpu|::Fault::WrongDevice -> true,
+            _ -> false
+        }
+    ) && !|resources|::readback(target, @mutable pixels[..]) && |submission|::begin(device, @mutable pass, target, true) && !|submission|::complete(
+        @mutable pass,
+        image
+    ) && |gpu|::pending(target) && |submission|::cancel(@mutable pass, target) && !|gpu|::pending(target) && !|gpu|::ready(target);
+    |resources|::close(@mutable other);
+    checked
+}
+
 public machine start()
-    reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation + |process|::ProcessExit
+    reaches |unsafe|::ForeignCodeExecution + |process|::ProcessExit
 {
     mutable device: |gpu|::Device;
     mutable target: |gpu|::Texture;
@@ -71,16 +109,21 @@ public machine start()
         "}"
     ];
     let result: i32 = match {
-        !|gpu|::Graphics::open(@mutable device) -> 1,
-        !|gpu|::Graphics::create_texture(@device, @mutable image, 1, 1, false) -> 2,
-        |gpu|::Graphics::upload(@image, @bytes[..3u64]) || !|gpu|::Graphics::upload(@image, @bytes[..]) -> 3,
-        !|gpu|::Graphics::create_texture(@device, @mutable target, 2, 1, true) -> 4,
-        !|gpu|::Graphics::create_buffer(@device, @mutable offsets, @words[..]) -> 5,
-        |shaders|::compile(@device, @mutable pipeline, @shader[..], @mutable scratch[..10u64], "positions", "shade", true) -> 16,
-        !|shaders|::compile(@device, @mutable pipeline, @shader[..], @mutable scratch[..], "positions", "shade", true) -> 6,
-        !|gpu|::Graphics::create_buffer(@device, @mutable indices, @order[..]) -> 15,
-        !render(@device, @target, @image, @pipeline, @offsets, @indices) -> 7,
-        |gpu|::Graphics::readback(@target, @mutable pixels[..7u64]) || !|gpu|::Graphics::readback(@target, @mutable pixels[..]) -> 8,
+        !|resources|::open(@mutable device) -> 1,
+        |resources|::sampled_texture(@device, @mutable image, 1, 1, @bytes[..3u64]) -> 19,
+        !|resources|::create_texture(@device, @mutable image, 1, 1, false) -> 2,
+        |resources|::upload(@mutable image, @bytes[..3u64]) || !|resources|::upload(@mutable image, @bytes[..]) -> 3,
+        !|resources|::create_texture(@device, @mutable target, 2, 1, true) -> 4,
+        |resources|::upload(@mutable image, @bytes[..]) -> 17,
+        !lifecycle(@device, @mutable target, @mutable image) -> 18,
+        !|resources|::create_buffer(@device, @mutable offsets, @words[..]) -> 5,
+        |shaders|::compile(@device, @mutable pipeline, @shader[..], @mutable scratch[..10u64], "positions", "shade", |gpu|::Layout { vertices: 1, fragments: 0, textures: 1 }, true) ->
+            16,
+        !|shaders|::compile(@device, @mutable pipeline, @shader[..], @mutable scratch[..], "positions", "shade", |gpu|::Layout { vertices: 1, fragments: 0, textures: 1 }, true) ->
+            6,
+        !|resources|::create_buffer(@device, @mutable indices, @order[..]) -> 15,
+        !render(@device, @mutable target, @mutable image, @pipeline, @offsets, @indices) -> 7,
+        |resources|::readback(@target, @mutable pixels[..7u64]) || !|resources|::readback(@target, @mutable pixels[..]) -> 8,
         pixels[0] != 10 -> 11,
         pixels[1] != 50 -> 12,
         pixels[2] != 120 -> 13,
@@ -88,12 +131,12 @@ public machine start()
         pixels[4] != 10 || pixels[5] != 50 || pixels[6] != 120 || pixels[7] != 128 -> 10,
         _ -> 0
     };
-    |gpu|::Graphics::destroy_pipeline(@mutable pipeline);
-    |gpu|::Graphics::destroy_buffer(@mutable indices);
-    |gpu|::Graphics::destroy_buffer(@mutable offsets);
-    |gpu|::Graphics::destroy_texture(@mutable target);
-    |gpu|::Graphics::destroy_texture(@mutable image);
-    |gpu|::Graphics::close(@mutable device);
+    |resources|::destroy_pipeline(@mutable pipeline);
+    |resources|::destroy_buffer(@mutable indices);
+    |resources|::destroy_buffer(@mutable offsets);
+    _ = |resources|::destroy_texture(@mutable target);
+    _ = |resources|::destroy_texture(@mutable image);
+    |resources|::close(@mutable device);
     match result != 0 {
         true -> |process|::ProcessExit::exit_process(result),
         false -> {}

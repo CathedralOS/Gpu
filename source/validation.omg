@@ -1,0 +1,108 @@
+use gpu.omg;
+use contracts/commands.omg;
+
+public machine extent(
+    width: u32,
+    height: u32
+) -> bool8 {
+    width > 0 && height > 0 && width <= 16384 && height <= 16384
+}
+
+public machine transfer(
+    texture: @|gpu|::Texture,
+    length: u64
+) -> bool8 {
+    texture.handle != 0 && !texture.pending && texture.width > 0 && texture.height > 0 && texture.width <= 16384 && texture.height <= 16384 && (texture.width as u64) * (texture.height as u64) * 4u64 == length
+}
+
+machine draw(
+    state: @|commands|::State,
+    first: u32,
+    count: u32,
+    instances: u32,
+    available: u64
+) -> |gpu|::Fault {
+    transition {
+        !state.bound -> |gpu|::Fault::MissingPipeline,
+        (state.missing.vertices | state.missing.fragments | state.missing.textures) != 0 -> |gpu|::Fault::MissingBinding,
+        count == 0 || instances == 0 || (first as u64) + (count as u64) > available -> |gpu|::Fault::InvalidRange,
+        _ -> |gpu|::Fault::None
+    }
+}
+
+machine supplied(
+    mask: @mutable u32,
+    slot: u32
+) -> |gpu|::Fault {
+    let fault: |gpu|::Fault = match slot < 32 {
+        true -> {
+            $mask = $mask & (4294967295u32 ^ (1u32 << (slot as u8)));
+            |gpu|::Fault::None
+        },
+        false -> |gpu|::Fault::InvalidSlot
+    };
+    fault
+}
+
+machine inline_words(
+    mask: @mutable u32,
+    slot: u32,
+    length: u64
+) -> |gpu|::Fault {
+    transition {
+        slot >= |commands|::BUFFER_SLOTS -> |gpu|::Fault::InvalidSlot,
+        length == 0 || length > |commands|::INLINE_WORDS -> |gpu|::Fault::InvalidRange,
+        _ -> supplied(mask, slot)
+    }
+}
+
+// Rejection leaves the state unchanged. Batch admission uses a local copy.
+public machine step(
+    state: @mutable |commands|::State,
+    command: |commands|::Command
+) -> |gpu|::Fault {
+    let fault: |gpu|::Fault = match state.owner == 0 {
+        true -> |gpu|::Fault::Inactive,
+        false ->
+            match command {
+                |commands|::Command::Pipeline { pipeline } ->
+                    match {
+                        pipeline.handle == 0 -> |gpu|::Fault::InvalidResource,
+                        pipeline.owner != state.owner -> |gpu|::Fault::WrongDevice,
+                        _ -> {
+                            state.missing = pipeline.layout;
+                            state.bound = true;
+                            |gpu|::Fault::None
+                        }
+                    },
+                |commands|::Command::Texture { slot, texture } ->
+                    match {
+                        texture.handle == 0 -> |gpu|::Fault::InvalidResource,
+                        texture.owner != state.owner -> |gpu|::Fault::WrongDevice,
+                        !state.surface && texture.handle == state.target -> |gpu|::Fault::Feedback,
+                        texture.pending -> |gpu|::Fault::Busy,
+                        !texture.ready -> |gpu|::Fault::Uninitialized,
+                        slot >= |commands|::TEXTURE_SLOTS -> |gpu|::Fault::InvalidSlot,
+                        _ -> supplied(@mutable state.missing.textures, slot)
+                    },
+                |commands|::Command::Buffer { slot, buffer, offset } ->
+                    match {
+                        buffer.handle == 0 -> |gpu|::Fault::InvalidResource,
+                        buffer.owner != state.owner -> |gpu|::Fault::WrongDevice,
+                        slot >= |commands|::BUFFER_SLOTS -> |gpu|::Fault::InvalidSlot,
+                        offset >= buffer.length || offset % 4u64 != 0 -> |gpu|::Fault::InvalidRange,
+                        _ -> supplied(@mutable state.missing.vertices, slot)
+                    },
+                |commands|::Command::VertexWords { slot, words } -> inline_words(@mutable state.missing.vertices, slot, words.length),
+                |commands|::Command::FragmentWords { slot, words } -> inline_words(@mutable state.missing.fragments, slot, words.length),
+                |commands|::Command::Draw { first, count, instances } -> draw(state, first, count, instances, 4294967295u64),
+                |commands|::Command::Indexed { indices, first, count, instances } ->
+                    match {
+                        indices.handle == 0 -> |gpu|::Fault::InvalidResource,
+                        indices.owner != state.owner -> |gpu|::Fault::WrongDevice,
+                        _ -> draw(state, first, count, instances, indices.length / 4u64)
+                    }
+            }
+    };
+    fault
+}

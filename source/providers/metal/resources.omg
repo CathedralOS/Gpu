@@ -1,0 +1,219 @@
+use {omega}/language/core/memory/unsafe.omg;
+use gpu.omg;
+use providers/backend.omg;
+use providers/metal/io.omg;
+use providers/metal/objc.omg;
+
+machine region(
+    texture: @|gpu|::Texture
+) -> |io|::Region {
+    mutable area: |io|::Region;
+    area.width = texture.width as u64;
+    area.height = texture.height as u64;
+    area.depth = 1;
+    area
+}
+
+public MetalResources satisfies |backend|::Resources {
+    machine open(
+        device: @mutable |gpu|::Device
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let pool: u64 = |io|::Native::pool();
+        let opened: bool8 = match device.handle == 0 && device.queue == 0 {
+            true -> {
+                let handle: u64 = |io|::Native::device();
+                let queue: u64 = |io|::Native::get(handle, |objc|::selector("newCommandQueue\0"));
+                match queue != 0 {
+                    true -> {
+                        device.handle = handle;
+                        device.queue = queue;
+                        true
+                    },
+                    false -> {
+                        |objc|::release(handle);
+                        false
+                    }
+                }
+            },
+            false -> false
+        };
+        |io|::Native::drain(pool);
+        opened
+    }
+
+    machine close(
+        device: @mutable |gpu|::Device
+    )
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        |objc|::release(device.queue);
+        |objc|::release(device.handle);
+        device.queue = 0;
+        device.handle = 0;
+    }
+
+    machine create_texture(
+        device: @|gpu|::Device,
+        texture: @mutable |gpu|::Texture,
+        width: u32,
+        height: u32,
+        target: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let descriptor: u64 = |objc|::create("MTLTextureDescriptor\0");
+        |io|::Native::set(descriptor, |objc|::selector("setWidth:\0"), width as u64);
+        |io|::Native::set(descriptor, |objc|::selector("setHeight:\0"), height as u64);
+        |io|::Native::set(
+            descriptor,
+            |objc|::selector("setPixelFormat:\0"),
+            match target {
+                true -> 80u64,
+                false -> 70u64
+            }
+        );
+        |io|::Native::set(
+            descriptor,
+            |objc|::selector("setUsage:\0"),
+            match target {
+                true -> 5u64,
+                false -> 1u64
+            }
+        );
+        // Shared on unified-memory Macs, managed on discrete GPUs.
+        let unified: bool8 = (|io|::Native::get(device.handle, |objc|::selector("hasUnifiedMemory\0")) & 255u64) != 0;
+        |io|::Native::set(
+            descriptor,
+            |objc|::selector("setStorageMode:\0"),
+            match unified {
+                true -> 0u64,
+                false -> 1u64
+            }
+        );
+        texture.handle = |io|::Native::one(device.handle, |objc|::selector("newTextureWithDescriptor:\0"), descriptor);
+        |objc|::release(descriptor);
+        texture.width = width;
+        texture.height = height;
+        texture.target = target;
+        let created: bool8 = match texture.handle != 0 {
+            true -> {
+                texture.owner = |io|::Native::get(device.queue, |objc|::selector("retain\0"));
+                true
+            },
+            false -> false
+        };
+        created
+    }
+
+    machine upload(
+        texture: @|gpu|::Texture,
+        rgba: @[u8]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let ok: bool8 = match rgba.length > 0 {
+            true -> {
+                |io|::Native::upload(
+                    texture.handle,
+                    |objc|::selector("replaceRegion:mipmapLevel:withBytes:bytesPerRow:\0"),
+                    region(texture),
+                    0,
+                    address_of(@rgba[0]) as u64,
+                    (texture.width as u64) * 4u64
+                );
+                true
+            },
+            false -> false
+        };
+        ok
+    }
+
+    machine readback(
+        texture: @|gpu|::Texture,
+        bgra: @mutable [u8]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let ok: bool8 = match bgra.length > 0 {
+            true -> {
+                |io|::Native::read(
+                    texture.handle,
+                    |objc|::selector("getBytes:bytesPerRow:fromRegion:mipmapLevel:\0"),
+                    address_of(@mutable bgra[0]) as u64,
+                    (texture.width as u64) * 4u64,
+                    region(texture),
+                    0
+                );
+                true
+            },
+            false -> false
+        };
+        ok
+    }
+
+    machine destroy_texture(
+        texture: @mutable |gpu|::Texture
+    )
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        |objc|::release(texture.handle);
+        |objc|::release(texture.owner);
+        texture.owner = 0;
+        texture.handle = 0;
+    }
+
+    machine create_buffer(
+        device: @|gpu|::Device,
+        buffer: @mutable |gpu|::Buffer,
+        words: @[u32]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let ok: bool8 = match buffer.handle == 0 && device.handle != 0 && words.length > 0 && words.length <= 1073741824u64 {
+            true -> {
+                buffer.length = words.length * 4u64;
+                buffer.handle = |io|::Native::three(
+                    device.handle,
+                    |objc|::selector("newBufferWithBytes:length:options:\0"),
+                    address_of(@words[0]) as u64,
+                    buffer.length,
+                    0
+                );
+                match buffer.handle != 0 {
+                    true -> {
+                        buffer.owner = |io|::Native::get(device.queue, |objc|::selector("retain\0"));
+                        true
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        };
+        ok
+    }
+
+    machine destroy_buffer(
+        buffer: @mutable |gpu|::Buffer
+    )
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        |objc|::release(buffer.handle);
+        |objc|::release(buffer.owner);
+        buffer.owner = 0;
+        buffer.handle = 0;
+        buffer.length = 0;
+    }
+
+    machine destroy_pipeline(
+        pipeline: @mutable |gpu|::Pipeline
+    )
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        |objc|::release(pipeline.handle);
+        |objc|::release(pipeline.owner);
+        pipeline.owner = 0;
+        pipeline.handle = 0;
+    }
+}

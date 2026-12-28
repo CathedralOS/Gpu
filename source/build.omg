@@ -1,6 +1,8 @@
-use gpu.omg;
-use metal/metal.omg;
-use metal/io.omg;
+use {omega}/build/dependency.omg;
+use providers/backend.omg;
+use providers/metal/metal.omg;
+use providers/metal/resources.omg;
+use providers/metal/io.omg;
 use {omega}/language/core/process/external_binding.omg as native;
 use {omega}/language/core/memory/unsafe.omg;
 
@@ -8,8 +10,13 @@ machine build(
     builder: @mutable BuildPlan
 ) {
     builder.product = BuildProduct::Package { name: "gpu" };
-    Build::select_provider::<|gpu|::Graphics, |metal|::Metal>(builder, macos_arm64);
-    Build::select_provider::<|gpu|::Graphics, |metal|::Metal>(builder, macos_x86_64);
+    _ = |dependency|::add(builder, |dependency|::from_source(Source::Path { location: "../storage" }));
+    Build::select_provider::<|backend|::Resources, |resources|::MetalResources>(builder, macos_arm64);
+    Build::select_provider::<|backend|::Encoder, |metal|::MetalEncoder>(builder, macos_arm64);
+    Build::select_provider::<|backend|::Presentation, |metal|::MetalPresentation>(builder, macos_arm64);
+    Build::select_provider::<|backend|::Resources, |resources|::MetalResources>(builder, macos_x86_64);
+    Build::select_provider::<|backend|::Encoder, |metal|::MetalEncoder>(builder, macos_x86_64);
+    Build::select_provider::<|backend|::Presentation, |metal|::MetalPresentation>(builder, macos_x86_64);
     Build::enable_unsafe::<|unsafe|::ForeignCodeExecution>(builder);
     Build::bind_native::<|io|::Native::device>(
         builder,

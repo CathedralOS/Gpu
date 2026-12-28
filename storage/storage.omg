@@ -1,0 +1,55 @@
+// Each successful open creates a distinct queue. The provider retains that
+// identity for the lifetime of each resource.
+public data Device {
+    handle: u64;
+    queue: u64;
+}
+public data Texture {
+    handle: u64;
+    owner: u64;
+    width: u32;
+    height: u32;
+    target: bool8;
+    ready: bool8;
+    pending: bool8;
+}
+public data Buffer {
+    handle: u64;
+    owner: u64;
+    length: u64;
+}
+
+public data Pipeline<Bindings> {
+    handle: u64;
+    owner: u64;
+    layout: Bindings;
+}
+public data Surface {
+    handle: u64;
+    owner: u64;
+    view: u64;
+}
+
+public data State<Bindings [copy]> [copy] {
+    owner: u64;
+    target: u64;
+    surface: bool8;
+    bound: bool8;
+    missing: Bindings;
+}
+
+// In-place provider storage. Only the selected encoder interprets these slots.
+public data Stream {
+    commands: u64;
+    encoder: u64;
+    drawable: u64;
+    attachment: u64;
+}
+
+public data Pass<Bindings [copy], Failure [copy]> {
+    state: State<Bindings>;
+    stream: Stream;
+    fault: Failure;
+    failed_index: u64;
+    poisoned: bool8;
+}

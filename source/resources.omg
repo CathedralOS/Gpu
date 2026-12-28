@@ -1,0 +1,136 @@
+use {omega}/language/core/memory/unsafe.omg;
+use gpu.omg;
+use providers/backend.omg;
+use validation.omg;
+
+public machine open(
+    device: @mutable |gpu|::Device
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    device.queue == 0 && device.handle == 0 && |backend|::Resources::open(device)
+}
+
+public machine close(
+    device: @mutable |gpu|::Device
+)
+    reaches |unsafe|::ForeignCodeExecution
+{
+    |backend|::Resources::close(device);
+}
+
+public machine create_texture(
+    device: @|gpu|::Device,
+    texture: @mutable |gpu|::Texture,
+    width: u32,
+    height: u32,
+    target: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let created: bool8 = device.queue != 0 && texture.handle == 0 && |validation|::extent(width, height) && |backend|::Resources::create_texture(
+        device,
+        texture,
+        width,
+        height,
+        target
+    );
+    match created {
+        true -> {
+            texture.ready = false;
+            texture.pending = false;
+        },
+        false -> {}
+    };
+    created
+}
+
+// Sampled uploads become immutable once the first transfer succeeds.
+public machine upload(
+    texture: @mutable |gpu|::Texture,
+    rgba: @[u8]
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let written: bool8 = !texture.target && !texture.ready && |validation|::transfer(texture, rgba.length) && |backend|::Resources::upload(texture, rgba);
+    match written {
+        true -> {
+            texture.ready = true;
+        },
+        false -> {}
+    };
+    written
+}
+
+// A failed first upload leaves the slot available for another attempt.
+public machine sampled_texture(
+    device: @|gpu|::Device,
+    texture: @mutable |gpu|::Texture,
+    width: u32,
+    height: u32,
+    rgba: @[u8]
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let ready: bool8 = match {
+        !create_texture(device, texture, width, height, false) -> false,
+        upload(texture, rgba) -> true,
+        _ -> {
+            _ = destroy_texture(texture);
+            false
+        }
+    };
+    ready
+}
+
+public machine readback(
+    texture: @|gpu|::Texture,
+    bgra: @mutable [u8]
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    texture.target && texture.ready && |validation|::transfer(texture, bgra.length) && |backend|::Resources::readback(texture, bgra)
+}
+
+public machine destroy_texture(
+    texture: @mutable |gpu|::Texture
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let released: bool8 = match {
+        texture.pending -> false,
+        texture.handle == 0 -> true,
+        _ -> {
+            |backend|::Resources::destroy_texture(texture);
+            texture.ready = false;
+            true
+        }
+    };
+    released
+}
+
+public machine create_buffer(
+    device: @|gpu|::Device,
+    buffer: @mutable |gpu|::Buffer,
+    words: @[u32]
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    device.queue != 0 && buffer.handle == 0 && words.length > 0 && words.length <= 1073741824u64 && |backend|::Resources::create_buffer(device, buffer, words)
+}
+
+public machine destroy_buffer(
+    buffer: @mutable |gpu|::Buffer
+)
+    reaches |unsafe|::ForeignCodeExecution
+{
+    |backend|::Resources::destroy_buffer(buffer);
+}
+
+public machine destroy_pipeline(
+    pipeline: @mutable |gpu|::Pipeline
+)
+    reaches |unsafe|::ForeignCodeExecution
+{
+    |backend|::Resources::destroy_pipeline(pipeline);
+}

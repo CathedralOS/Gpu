@@ -1,0 +1,63 @@
+use {gpu}/gpu.omg;
+use {gpu}/contracts/commands.omg;
+use {gpu}/validation.omg;
+use {omega}/language/core/process/process_exit.omg as process;
+
+// These identities never enter an encoder. Exercise the shared rules with
+// no device, foreign execution, window, or renderer in the test program.
+machine exercise(
+) -> i32 {
+    mutable state: |commands|::State;
+    mutable pipeline: |gpu|::Pipeline;
+    mutable image: |gpu|::Texture;
+    let draw: |commands|::Command = |commands|::Command::Draw { first: 0, count: 3, instances: 1 };
+    let inactive: |gpu|::Fault = |validation|::step(@mutable state, draw);
+    state.owner = 1;
+    state.target = 2;
+    pipeline.owner = 1;
+    pipeline.handle = 3;
+    pipeline.layout.textures = 1;
+    image.handle = 4;
+    image.owner = 2;
+    let wrong: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Texture { slot: 0, texture: @image });
+    image.owner = 1;
+    let bind: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Pipeline { pipeline: @pipeline });
+    let empty: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Texture { slot: 0, texture: @image });
+    image.ready = true;
+    image.pending = true;
+    let busy: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Texture { slot: 0, texture: @image });
+    image.pending = false;
+    let invalid: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Texture { slot: 16, texture: @image });
+    let missing: |gpu|::Fault = |validation|::step(@mutable state, draw);
+    let ready: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Texture { slot: 0, texture: @image });
+    let large: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Draw { first: 4294967295, count: 3, instances: 1 });
+    let accepted: |gpu|::Fault = |validation|::step(@mutable state, draw);
+    let rebound: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Pipeline { pipeline: @pipeline });
+    let stale: |gpu|::Fault = |validation|::step(@mutable state, draw);
+    let result: i32 = match {
+        (match inactive { |gpu|::Fault::Inactive -> false, _ -> true }) -> 1,
+        (match wrong { |gpu|::Fault::WrongDevice -> false, _ -> true }) -> 2,
+        (match bind { |gpu|::Fault::None -> false, _ -> true }) -> 3,
+        (match empty { |gpu|::Fault::Uninitialized -> false, _ -> true }) -> 4,
+        (match busy { |gpu|::Fault::Busy -> false, _ -> true }) -> 5,
+        (match invalid { |gpu|::Fault::InvalidSlot -> false, _ -> true }) -> 6,
+        (match missing { |gpu|::Fault::MissingBinding -> false, _ -> true }) -> 7,
+        (match ready { |gpu|::Fault::None -> false, _ -> true }) -> 8,
+        (match large { |gpu|::Fault::InvalidRange -> false, _ -> true }) -> 9,
+        (match accepted { |gpu|::Fault::None -> false, _ -> true }) -> 10,
+        (match rebound { |gpu|::Fault::None -> false, _ -> true }) -> 11,
+        (match stale { |gpu|::Fault::MissingBinding -> false, _ -> true }) -> 12,
+        _ -> 0
+    };
+    result
+}
+
+public machine start()
+    reaches |process|::ProcessExit
+{
+    let code: i32 = exercise();
+    match code != 0 {
+        true -> |process|::ProcessExit::exit_process(code),
+        false -> {}
+    };
+}

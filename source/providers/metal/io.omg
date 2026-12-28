@@ -1,5 +1,4 @@
 use {omega}/language/core/memory/unsafe.omg;
-use {omega}/language/core/authority/presentation_authority.omg as presentation;
 use {omega}/language/core/memory/c_layout.omg;
 data Box3D {
     left: u64;
@@ -24,43 +23,43 @@ public boundary trait Native {
         selector: u64,
         color: ClearColor
     )
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine device(
     ) -> u64
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine pool(
     ) -> u64
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine drain(
         token: u64
     )
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine lookup(
         name: u64
     ) -> u64
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine selector(
         name: u64
     ) -> u64
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine get(
         receiver: u64,
         selector: u64
     ) -> u64
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine one(
         receiver: u64,
         selector: u64,
         value: u64
     ) -> u64
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine two(
         receiver: u64,
@@ -68,7 +67,7 @@ public boundary trait Native {
         first: u64,
         second: u64
     ) -> u64
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine three(
         receiver: u64,
@@ -77,20 +76,20 @@ public boundary trait Native {
         second: u64,
         third: u64
     ) -> u64
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine act(
         receiver: u64,
         selector: u64
     )
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine set(
         receiver: u64,
         selector: u64,
         value: u64
     )
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine pair(
         receiver: u64,
@@ -98,7 +97,7 @@ public boundary trait Native {
         first: u64,
         second: u64
     )
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine triple(
         receiver: u64,
@@ -107,7 +106,7 @@ public boundary trait Native {
         second: u64,
         third: u64
     )
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine indexed(
         receiver: u64,
@@ -119,7 +118,7 @@ public boundary trait Native {
         offset: u64,
         instances: u64
     )
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine draw(
         receiver: u64,
@@ -129,7 +128,7 @@ public boundary trait Native {
         count: u64,
         instances: u64
     )
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine size(
         receiver: u64,
@@ -137,7 +136,7 @@ public boundary trait Native {
         width: f64,
         height: f64
     )
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine upload(
         receiver: u64,
@@ -147,7 +146,7 @@ public boundary trait Native {
         bytes: u64,
         stride: u64
     )
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 
     machine read(
         receiver: u64,
@@ -157,5 +156,5 @@ public boundary trait Native {
         region: Region,
         level: u64
     )
-        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+        reaches |unsafe|::ForeignCodeExecution;
 }

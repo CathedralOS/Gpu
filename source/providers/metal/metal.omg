@@ -1,0 +1,282 @@
+use {omega}/language/core/memory/unsafe.omg;
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use gpu.omg;
+use {gpu_storage}/storage.omg;
+use contracts/commands.omg;
+use providers/backend.omg;
+use providers/metal/io.omg;
+use providers/metal/objc.omg;
+use {omega}/language/core/float/float_operations.omg as floats;
+
+public machine color_attachment(
+    descriptor: u64
+) -> u64
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let colors: u64 = |io|::Native::get(descriptor, |objc|::selector("colorAttachments\0"));
+    |io|::Native::one(colors, |objc|::selector("objectAtIndexedSubscript:\0"), 0)
+}
+
+// Retain the three autoreleased objects so passes may finish out of order.
+machine begin(
+    device: @|gpu|::Device,
+    stream: @mutable |storage|::Stream,
+    target: u64,
+    drawable: u64,
+    pool: u64,
+    clear: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let descriptor: u64 = |objc|::create("MTLRenderPassDescriptor\0");
+    let color: u64 = color_attachment(descriptor);
+    |io|::Native::set(color, |objc|::selector("setTexture:\0"), target);
+    |io|::Native::set(
+        color,
+        |objc|::selector("setLoadAction:\0"),
+        match clear {
+            true -> 2u64,
+            false -> 1u64
+        }
+    );
+    mutable transparent: |io|::ClearColor;
+    |io|::Native::clear(color, |objc|::selector("setClearColor:\0"), transparent);
+    |io|::Native::set(color, |objc|::selector("setStoreAction:\0"), 1);
+    let commands: u64 = |io|::Native::get(device.queue, |objc|::selector("commandBuffer\0"));
+    let encoder: u64 = match target != 0 && descriptor != 0 {
+        true -> |io|::Native::one(commands, |objc|::selector("renderCommandEncoderWithDescriptor:\0"), descriptor),
+        false -> 0u64
+    };
+    |objc|::release(descriptor);
+    match encoder != 0 {
+        true -> {
+            stream.commands = |io|::Native::get(commands, |objc|::selector("retain\0"));
+            stream.encoder = |io|::Native::get(encoder, |objc|::selector("retain\0"));
+            stream.drawable = |io|::Native::get(drawable, |objc|::selector("retain\0"));
+            stream.attachment = target;
+        },
+        false -> {}
+    };
+    |io|::Native::drain(pool);
+    encoder != 0
+}
+
+machine finish(
+    stream: @mutable |storage|::Stream,
+    commit: bool8,
+    wait: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let completed: bool8 = match stream.encoder != 0 {
+        true -> {
+            let pool: u64 = |io|::Native::pool();
+
+            // A synchronized offscreen submission promises CPU-visible pixels.
+            let prepared: bool8 = match commit && wait && stream.drawable == 0 && |io|::Native::get(stream.attachment, |objc|::selector("storageMode\0")) == 1 {
+                true -> {
+                    let blit: u64 = |io|::Native::get(stream.commands, |objc|::selector("blitCommandEncoder\0"));
+                    |io|::Native::set(blit, |objc|::selector("synchronizeResource:\0"), stream.attachment);
+                    |io|::Native::act(blit, |objc|::selector("endEncoding\0"));
+                    blit != 0
+                },
+                false -> true
+            };
+            match commit && prepared {
+                true -> {
+                    |io|::Native::act(stream.commands, |objc|::selector("commit\0"));
+                },
+                false -> {}
+            };
+            let ok: bool8 = match commit && prepared && wait {
+                true -> {
+                    |io|::Native::act(stream.commands, |objc|::selector("waitUntilCompleted\0"));
+                    |io|::Native::get(stream.commands, |objc|::selector("status\0")) == 4
+                },
+                false -> true
+            };
+            |objc|::release(stream.encoder);
+            |objc|::release(stream.commands);
+            |objc|::release(stream.drawable);
+            |io|::Native::drain(pool);
+            stream.encoder = 0;
+            stream.commands = 0;
+            stream.drawable = 0;
+            stream.attachment = 0;
+            ok && prepared
+        },
+        false -> false
+    };
+    completed
+}
+
+machine constants(
+    stream: @|storage|::Stream,
+    slot: u32,
+    words: @[u32],
+    selector: @[u8]
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let ok: bool8 = match words.length > 0 && words.length <= 1024 {
+        true -> {
+            |io|::Native::triple(stream.encoder, |objc|::selector(selector), address_of(@words[0]) as u64, words.length * 4u64, slot as u64);
+            true
+        },
+        false -> false
+    };
+    ok
+}
+
+public MetalEncoder satisfies |backend|::Encoder {
+    machine begin_pass(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        target: @|gpu|::Texture,
+        clear: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        begin(device, stream, target.handle, 0, |io|::Native::pool(), clear)
+    }
+
+    machine encode(
+        stream: @|storage|::Stream,
+        command: |commands|::Command
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let ok: bool8 = match command {
+            |commands|::Command::Pipeline { pipeline } -> {
+                |io|::Native::set(stream.encoder, |objc|::selector("setRenderPipelineState:\0"), pipeline.handle);
+                true
+            },
+            |commands|::Command::Texture { slot, texture } -> {
+                |io|::Native::pair(stream.encoder, |objc|::selector("setFragmentTexture:atIndex:\0"), texture.handle, slot as u64);
+                true
+            },
+            |commands|::Command::Buffer { slot, buffer, offset } -> {
+                |io|::Native::triple(stream.encoder, |objc|::selector("setVertexBuffer:offset:atIndex:\0"), buffer.handle, offset, slot as u64);
+                true
+            },
+            |commands|::Command::VertexWords { slot, words } -> constants(stream, slot, words, "setVertexBytes:length:atIndex:\0"),
+            |commands|::Command::FragmentWords { slot, words } -> constants(stream, slot, words, "setFragmentBytes:length:atIndex:\0"),
+            |commands|::Command::Draw { first, count, instances } -> {
+                |io|::Native::draw(
+                    stream.encoder,
+                    |objc|::selector("drawPrimitives:vertexStart:vertexCount:instanceCount:\0"),
+                    3,
+                    first as u64,
+                    count as u64,
+                    instances as u64
+                );
+                true
+            },
+            |commands|::Command::Indexed { indices, first, count, instances } -> {
+                |io|::Native::indexed(
+                    stream.encoder,
+                    |objc|::selector("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:\0"),
+                    3,
+                    count as u64,
+                    1,
+                    indices.handle,
+                    (first as u64) * 4u64,
+                    instances as u64
+                );
+                true
+            }
+        };
+        ok
+    }
+
+    machine complete(
+        stream: @mutable |storage|::Stream
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        |io|::Native::act(stream.encoder, |objc|::selector("endEncoding\0"));
+        finish(stream, true, true)
+    }
+
+    machine discard(
+        stream: @mutable |storage|::Stream
+    )
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        |io|::Native::act(stream.encoder, |objc|::selector("endEncoding\0"));
+        _ = finish(stream, false, false);
+    }
+}
+
+public MetalPresentation satisfies |backend|::Presentation {
+    machine attach(
+        device: @|gpu|::Device,
+        surface: @mutable |gpu|::Surface,
+        view: u64,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let layer: u64 = match device.handle != 0 && view != 0 && surface.handle == 0 && width > 0 && height > 0 && width <= 16384 && height <= 16384 {
+            true -> |objc|::create("CAMetalLayer\0"),
+            false -> 0u64
+        };
+        match layer != 0 {
+            true -> {
+                |io|::Native::set(layer, |objc|::selector("setDevice:\0"), device.handle);
+                |io|::Native::set(layer, |objc|::selector("setPixelFormat:\0"), 80);
+                |io|::Native::set(view, |objc|::selector("setLayer:\0"), layer);
+                |io|::Native::set(view, |objc|::selector("setWantsLayer:\0"), 1);
+                |io|::Native::size(layer, |objc|::selector("setDrawableSize:\0"), |floats|::F64::from_u32(width), |floats|::F64::from_u32(height));
+                surface.handle = layer;
+                surface.view = view;
+                surface.owner = |io|::Native::get(device.queue, |objc|::selector("retain\0"));
+            },
+            false -> {}
+        };
+        layer != 0
+    }
+
+    machine detach(
+        surface: @mutable |gpu|::Surface
+    )
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        match surface.handle != 0 {
+            true -> {
+                |io|::Native::set(surface.view, |objc|::selector("setWantsLayer:\0"), 0);
+                |io|::Native::set(surface.view, |objc|::selector("setLayer:\0"), 0);
+                |objc|::release(surface.handle);
+                |objc|::release(surface.owner);
+                surface.owner = 0;
+                surface.handle = 0;
+                surface.view = 0;
+            },
+            false -> {}
+        };
+    }
+
+    machine begin_surface(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        surface: @|gpu|::Surface
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let pool: u64 = |io|::Native::pool();
+        let drawable: u64 = |io|::Native::get(surface.handle, |objc|::selector("nextDrawable\0"));
+        let texture: u64 = |io|::Native::get(drawable, |objc|::selector("texture\0"));
+        begin(device, stream, texture, drawable, pool, true)
+    }
+
+    machine present(
+        stream: @mutable |storage|::Stream
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        |io|::Native::act(stream.encoder, |objc|::selector("endEncoding\0"));
+        |io|::Native::set(stream.commands, |objc|::selector("presentDrawable:\0"), stream.drawable);
+        finish(stream, true, false)
+    }
+}
