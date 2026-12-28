@@ -45,6 +45,102 @@ public machine create_texture(
     created
 }
 
+public machine create_depth_texture(
+    device: @|gpu|::Device,
+    texture: @mutable |gpu|::Texture,
+    width: u32,
+    height: u32
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let created: bool8 = device.queue != 0 && texture.handle == 0 && |validation|::extent(width, height) && |backend|::Resources::create_depth_texture(
+        device,
+        texture,
+        width,
+        height
+    );
+    match created {
+        true -> {
+            texture.ready = false;
+            texture.pending = false;
+        },
+        false -> {}
+    };
+    created
+}
+
+public machine create_shadow_depth_texture(
+    device: @|gpu|::Device,
+    texture: @mutable |gpu|::Texture,
+    width: u32,
+    height: u32
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let created: bool8 = device.queue != 0 && texture.handle == 0 && |validation|::extent(width, height) && |backend|::Resources::create_shadow_depth_texture(
+        device,
+        texture,
+        width,
+        height
+    );
+    match created {
+        true -> {
+            texture.ready = false;
+            texture.pending = false;
+        },
+        false -> {}
+    };
+    created
+}
+
+public machine create_msaa_color_texture(
+    device: @|gpu|::Device,
+    texture: @mutable |gpu|::Texture,
+    width: u32,
+    height: u32
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let created: bool8 = device.queue != 0 && texture.handle == 0 && |validation|::extent(width, height) && |backend|::Resources::create_msaa_color_texture(
+        device,
+        texture,
+        width,
+        height
+    );
+    match created {
+        true -> {
+            texture.ready = false;
+            texture.pending = false;
+        },
+        false -> {}
+    };
+    created
+}
+
+public machine create_msaa_depth_texture(
+    device: @|gpu|::Device,
+    texture: @mutable |gpu|::Texture,
+    width: u32,
+    height: u32
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let created: bool8 = device.queue != 0 && texture.handle == 0 && |validation|::extent(width, height) && |backend|::Resources::create_msaa_depth_texture(
+        device,
+        texture,
+        width,
+        height
+    );
+    match created {
+        true -> {
+            texture.ready = false;
+            texture.pending = false;
+        },
+        false -> {}
+    };
+    created
+}
+
 // Sampled uploads become immutable once the first transfer succeeds.
 public machine upload(
     texture: @mutable |gpu|::Texture,
@@ -52,7 +148,28 @@ public machine upload(
 ) -> bool8
     reaches |unsafe|::ForeignCodeExecution
 {
-    let written: bool8 = !texture.target && !texture.ready && |validation|::transfer(texture, rgba.length) && |backend|::Resources::upload(texture, rgba);
+    let written: bool8 = !texture.target && !texture.depth && !texture.msaa && !texture.ready && |validation|::transfer(texture, rgba.length)
+        && |backend|::Resources::upload(texture, rgba);
+    match written {
+        true -> {
+            texture.ready = true;
+        },
+        false -> {}
+    };
+    written
+}
+
+// Dynamic sampled texture update for streaming overlays and framebuffers.
+public machine update_texture(
+    texture: @mutable |gpu|::Texture,
+    rgba: @[u8]
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let written: bool8 = !texture.target && !texture.depth && !texture.msaa && |validation|::transfer(texture, rgba.length) && |backend|::Resources::upload(
+        texture,
+        rgba
+    );
     match written {
         true -> {
             texture.ready = true;
@@ -89,7 +206,10 @@ public machine readback(
 ) -> bool8
     reaches |unsafe|::ForeignCodeExecution
 {
-    texture.target && texture.ready && |validation|::transfer(texture, bgra.length) && |backend|::Resources::readback(texture, bgra)
+    texture.target && !texture.depth && !texture.msaa && texture.ready && |validation|::transfer(texture, bgra.length) && |backend|::Resources::readback(
+        texture,
+        bgra
+    )
 }
 
 public machine destroy_texture(

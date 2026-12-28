@@ -15,7 +15,7 @@ public machine begin(
 {
     pass.fault = match {
         pass.state.owner != 0 || target.pending -> |gpu|::Fault::Busy,
-        device.queue == 0 || target.handle == 0 || !target.target -> |gpu|::Fault::InvalidResource,
+        device.queue == 0 || target.handle == 0 || !target.target || target.depth || target.msaa -> |gpu|::Fault::InvalidResource,
         device.queue != target.owner -> |gpu|::Fault::WrongDevice,
         !clear && !target.ready -> |gpu|::Fault::Uninitialized,
         !|backend|::Encoder::begin_pass(device, @mutable pass.stream, target, clear) -> |gpu|::Fault::ProviderFailed,
@@ -30,6 +30,44 @@ public machine begin(
         }
     };
     |gpu|::succeeded(pass.fault)
+}
+
+public machine begin_with_depth(
+    device: @|gpu|::Device,
+    pass: @mutable |recording|::Pass,
+    target: @mutable |gpu|::Texture,
+    depth_target: @|gpu|::Texture,
+    clear_color: bool8,
+    clear_depth: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    |recording|::begin_with_depth(device, pass, target, depth_target, clear_color, clear_depth)
+}
+
+public machine begin_depth_only(
+    device: @|gpu|::Device,
+    pass: @mutable |recording|::Pass,
+    depth_target: @mutable |gpu|::Texture,
+    clear_depth: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    |recording|::begin_depth_only(device, pass, depth_target, clear_depth)
+}
+
+public machine begin_with_msaa_depth(
+    device: @|gpu|::Device,
+    pass: @mutable |recording|::Pass,
+    target: @mutable |gpu|::Texture,
+    msaa_color: @|gpu|::Texture,
+    msaa_depth: @|gpu|::Texture,
+    clear_color: bool8,
+    clear_depth: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    |recording|::begin_with_msaa_depth(device, pass, target, msaa_color, msaa_depth, clear_color, clear_depth)
 }
 
 public machine complete(

@@ -91,6 +91,13 @@ public boundary trait Native {
     )
         reaches |unsafe|::ForeignCodeExecution;
 
+    machine set_f64(
+        receiver: u64,
+        selector: u64,
+        value: f64
+    )
+        reaches |unsafe|::ForeignCodeExecution;
+
     machine pair(
         receiver: u64,
         selector: u64,

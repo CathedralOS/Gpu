@@ -24,6 +24,38 @@ public boundary trait Resources {
     ) -> bool8
         reaches |unsafe|::ForeignCodeExecution;
 
+    machine create_depth_texture(
+        device: @|gpu|::Device,
+        texture: @mutable |gpu|::Texture,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine create_shadow_depth_texture(
+        device: @|gpu|::Device,
+        texture: @mutable |gpu|::Texture,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine create_msaa_color_texture(
+        device: @|gpu|::Device,
+        texture: @mutable |gpu|::Texture,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine create_msaa_depth_texture(
+        device: @|gpu|::Device,
+        texture: @mutable |gpu|::Texture,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
     machine upload(
         texture: @|gpu|::Texture,
         rgba: @[u8]
@@ -68,6 +100,35 @@ public boundary trait Encoder {
     ) -> bool8
         reaches |unsafe|::ForeignCodeExecution;
 
+    machine begin_pass_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        target: @|gpu|::Texture,
+        depth_target: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine begin_pass_depth_only(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        depth_target: @|gpu|::Texture,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine begin_pass_msaa_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        target: @|gpu|::Texture,
+        msaa_color: @|gpu|::Texture,
+        msaa_depth: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
     machine encode(
         stream: @|storage|::Stream,
         command: |commands|::Command
@@ -104,6 +165,27 @@ public boundary trait Presentation {
         device: @|gpu|::Device,
         stream: @mutable |storage|::Stream,
         surface: @|gpu|::Surface
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine begin_surface_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        surface: @|gpu|::Surface,
+        depth_target: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
+
+    machine begin_surface_msaa_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        surface: @|gpu|::Surface,
+        msaa_color: @|gpu|::Texture,
+        msaa_depth: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
     ) -> bool8
         reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation;
 
