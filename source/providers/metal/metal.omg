@@ -22,28 +22,62 @@ machine begin(
     device: @|gpu|::Device,
     stream: @mutable |storage|::Stream,
     target: u64,
+    resolve_target: u64,
+    depth_target: u64,
+    depth_store: u64,
     drawable: u64,
     pool: u64,
-    clear: bool8
+    clear_color: bool8,
+    clear_depth: bool8
 ) -> bool8
     reaches |unsafe|::ForeignCodeExecution
 {
     let descriptor: u64 = |objc|::create("MTLRenderPassDescriptor\0");
-    let color: u64 = color_attachment(descriptor);
-    |io|::Native::set(color, |objc|::selector("setTexture:\0"), target);
-    |io|::Native::set(
-        color,
-        |objc|::selector("setLoadAction:\0"),
-        match clear {
-            true -> 2u64,
-            false -> 1u64
-        }
-    );
-    mutable transparent: |io|::ClearColor;
-    |io|::Native::clear(color, |objc|::selector("setClearColor:\0"), transparent);
-    |io|::Native::set(color, |objc|::selector("setStoreAction:\0"), 1);
+    match target != 0 {
+        true -> {
+            let color: u64 = color_attachment(descriptor);
+            |io|::Native::set(color, |objc|::selector("setTexture:\0"), target);
+            |io|::Native::set(
+                color,
+                |objc|::selector("setLoadAction:\0"),
+                match clear_color {
+                    true -> 2u64,
+                    false -> 1u64
+                }
+            );
+            mutable transparent: |io|::ClearColor;
+            |io|::Native::clear(color, |objc|::selector("setClearColor:\0"), transparent);
+            match resolve_target != 0 {
+                true -> {
+                    |io|::Native::set(color, |objc|::selector("setResolveTexture:\0"), resolve_target);
+                    |io|::Native::set(color, |objc|::selector("setStoreAction:\0"), 2u64);
+                },
+                false -> {
+                    |io|::Native::set(color, |objc|::selector("setStoreAction:\0"), 1u64);
+                }
+            };
+        },
+        false -> {}
+    };
+    match depth_target != 0 {
+        true -> {
+            let depth: u64 = |io|::Native::get(descriptor, |objc|::selector("depthAttachment\0"));
+            |io|::Native::set(depth, |objc|::selector("setTexture:\0"), depth_target);
+            |io|::Native::set(
+                depth,
+                |objc|::selector("setLoadAction:\0"),
+                match clear_depth {
+                    true -> 2u64,
+                    false -> 1u64
+                }
+            );
+            |io|::Native::set_f64(depth, |objc|::selector("setClearDepth:\0"), 1.0);
+            |io|::Native::set(depth, |objc|::selector("setStoreAction:\0"), depth_store);
+        },
+        false -> {}
+    };
     let commands: u64 = |io|::Native::get(device.queue, |objc|::selector("commandBuffer\0"));
-    let encoder: u64 = match target != 0 && descriptor != 0 {
+    let encoder: u64 = match (target != 0 || depth_target != 0) && descriptor != 0 {
         true -> |io|::Native::one(commands, |objc|::selector("renderCommandEncoderWithDescriptor:\0"), descriptor),
         false -> 0u64
     };
@@ -53,7 +87,11 @@ machine begin(
             stream.commands = |io|::Native::get(commands, |objc|::selector("retain\0"));
             stream.encoder = |io|::Native::get(encoder, |objc|::selector("retain\0"));
             stream.drawable = |io|::Native::get(drawable, |objc|::selector("retain\0"));
-            stream.attachment = target;
+            stream.attachment = match {
+                resolve_target != 0 -> resolve_target,
+                target != 0 -> target,
+                _ -> depth_target
+            };
         },
         false -> {}
     };
@@ -137,7 +175,45 @@ public MetalEncoder satisfies |backend|::Encoder {
     ) -> bool8
         reaches |unsafe|::ForeignCodeExecution
     {
-        begin(device, stream, target.handle, 0, |io|::Native::pool(), clear)
+        begin(device, stream, target.handle, 0u64, 0u64, 0u64, 0, |io|::Native::pool(), clear, false)
+    }
+
+    machine begin_pass_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        target: @|gpu|::Texture,
+        depth_target: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        begin(device, stream, target.handle, 0u64, depth_target.handle, 0u64, 0, |io|::Native::pool(), clear_color, clear_depth)
+    }
+
+    machine begin_pass_depth_only(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        depth_target: @|gpu|::Texture,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        begin(device, stream, 0u64, 0u64, depth_target.handle, 1u64, 0, |io|::Native::pool(), false, clear_depth)
+    }
+
+    machine begin_pass_msaa_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        target: @|gpu|::Texture,
+        msaa_color: @|gpu|::Texture,
+        msaa_depth: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        begin(device, stream, msaa_color.handle, target.handle, msaa_depth.handle, 0u64, 0, |io|::Native::pool(), clear_color, clear_depth)
     }
 
     machine encode(
@@ -149,6 +225,12 @@ public MetalEncoder satisfies |backend|::Encoder {
         let ok: bool8 = match command {
             |commands|::Command::Pipeline { pipeline } -> {
                 |io|::Native::set(stream.encoder, |objc|::selector("setRenderPipelineState:\0"), pipeline.handle);
+                match pipeline.depth_state != 0 {
+                    true -> {
+                        |io|::Native::set(stream.encoder, |objc|::selector("setDepthStencilState:\0"), pipeline.depth_state);
+                    },
+                    false -> {}
+                };
                 true
             },
             |commands|::Command::Texture { slot, texture } -> {
@@ -157,6 +239,10 @@ public MetalEncoder satisfies |backend|::Encoder {
             },
             |commands|::Command::Buffer { slot, buffer, offset } -> {
                 |io|::Native::triple(stream.encoder, |objc|::selector("setVertexBuffer:offset:atIndex:\0"), buffer.handle, offset, slot as u64);
+                true
+            },
+            |commands|::Command::FragmentBuffer { slot, buffer, offset } -> {
+                |io|::Native::triple(stream.encoder, |objc|::selector("setFragmentBuffer:offset:atIndex:\0"), buffer.handle, offset, slot as u64);
                 true
             },
             |commands|::Command::VertexWords { slot, words } -> constants(stream, slot, words, "setVertexBytes:length:atIndex:\0"),
@@ -267,7 +353,52 @@ public MetalPresentation satisfies |backend|::Presentation {
         let pool: u64 = |io|::Native::pool();
         let drawable: u64 = |io|::Native::get(surface.handle, |objc|::selector("nextDrawable\0"));
         let texture: u64 = |io|::Native::get(drawable, |objc|::selector("texture\0"));
-        begin(device, stream, texture, drawable, pool, true)
+        begin(device, stream, texture, 0u64, 0u64, 0u64, drawable, pool, true, false)
+    }
+
+    machine begin_surface_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        surface: @|gpu|::Surface,
+        depth_target: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let pool: u64 = |io|::Native::pool();
+        let drawable: u64 = |io|::Native::get(surface.handle, |objc|::selector("nextDrawable\0"));
+        let texture: u64 = |io|::Native::get(drawable, |objc|::selector("texture\0"));
+        let depth_h: u64 = match texture != 0 {
+            true -> depth_target.handle,
+            false -> 0u64
+        };
+        begin(device, stream, texture, 0u64, depth_h, 0u64, drawable, pool, clear_color, clear_depth)
+    }
+
+    machine begin_surface_msaa_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        surface: @|gpu|::Surface,
+        msaa_color: @|gpu|::Texture,
+        msaa_depth: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let pool: u64 = |io|::Native::pool();
+        let drawable: u64 = |io|::Native::get(surface.handle, |objc|::selector("nextDrawable\0"));
+        let texture: u64 = |io|::Native::get(drawable, |objc|::selector("texture\0"));
+        let color_h: u64 = match texture != 0 {
+            true -> msaa_color.handle,
+            false -> 0u64
+        };
+        let depth_h: u64 = match texture != 0 {
+            true -> msaa_depth.handle,
+            false -> 0u64
+        };
+        begin(device, stream, color_h, texture, depth_h, 0u64, drawable, pool, clear_color, clear_depth)
     }
 
     machine present(

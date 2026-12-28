@@ -34,6 +34,23 @@ machine exercise(
     let accepted: |gpu|::Fault = |validation|::step(@mutable state, draw);
     let rebound: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Pipeline { pipeline: @pipeline });
     let stale: |gpu|::Fault = |validation|::step(@mutable state, draw);
+    state.depth = true;
+    let depth_mismatch: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Pipeline { pipeline: @pipeline });
+    pipeline.depth_state = 9;
+    let depth_ok: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Pipeline { pipeline: @pipeline });
+    image.depth = true;
+    let depth_sample: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Texture { slot: 0, texture: @image });
+    image.shadow_sampled = true;
+    let shadow_ok: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Texture { slot: 0, texture: @image });
+    state.depth_target = 4;
+    let depth_feedback: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Texture { slot: 0, texture: @image });
+    state.depth_target = 0;
+    image.msaa = true;
+    let msaa_sample: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Texture { slot: 0, texture: @image });
+    state.msaa = true;
+    let msaa_mismatch: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Pipeline { pipeline: @pipeline });
+    pipeline.msaa = true;
+    let msaa_ok: |gpu|::Fault = |validation|::step(@mutable state, |commands|::Command::Pipeline { pipeline: @pipeline });
     let result: i32 = match {
         (match inactive { |gpu|::Fault::Inactive -> false, _ -> true }) -> 1,
         (match wrong { |gpu|::Fault::WrongDevice -> false, _ -> true }) -> 2,
@@ -47,6 +64,14 @@ machine exercise(
         (match accepted { |gpu|::Fault::None -> false, _ -> true }) -> 10,
         (match rebound { |gpu|::Fault::None -> false, _ -> true }) -> 11,
         (match stale { |gpu|::Fault::MissingBinding -> false, _ -> true }) -> 12,
+        (match depth_mismatch { |gpu|::Fault::WrongTarget -> false, _ -> true }) -> 13,
+        (match depth_ok { |gpu|::Fault::None -> false, _ -> true }) -> 14,
+        (match depth_sample { |gpu|::Fault::InvalidResource -> false, _ -> true }) -> 15,
+        (match shadow_ok { |gpu|::Fault::None -> false, _ -> true }) -> 16,
+        (match depth_feedback { |gpu|::Fault::Feedback -> false, _ -> true }) -> 17,
+        (match msaa_sample { |gpu|::Fault::InvalidResource -> false, _ -> true }) -> 18,
+        (match msaa_mismatch { |gpu|::Fault::WrongTarget -> false, _ -> true }) -> 19,
+        (match msaa_ok { |gpu|::Fault::None -> false, _ -> true }) -> 20,
         _ -> 0
     };
     result

@@ -19,6 +19,109 @@ public machine failed_index(
     pass.failed_index
 }
 
+// Begin an offscreen pass with a dedicated Depth32Float attachment.
+public machine begin_with_depth(
+    device: @|gpu|::Device,
+    pass: @mutable Pass,
+    target: @mutable |gpu|::Texture,
+    depth_target: @|gpu|::Texture,
+    clear_color: bool8,
+    clear_depth: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    pass.fault = match {
+        pass.state.owner != 0 || target.pending || depth_target.pending -> |gpu|::Fault::Busy,
+        device.queue == 0 || target.handle == 0 || !target.target || target.depth || target.msaa || depth_target.handle == 0 || !depth_target.depth || depth_target.msaa ->
+            |gpu|::Fault::InvalidResource,
+        device.queue != target.owner || device.queue != depth_target.owner -> |gpu|::Fault::WrongDevice,
+        target.width != depth_target.width || target.height != depth_target.height -> |gpu|::Fault::InvalidRange,
+        !clear_color && !target.ready -> |gpu|::Fault::Uninitialized,
+        !|backend|::Encoder::begin_pass_depth(device, @mutable pass.stream, target, depth_target, clear_color, clear_depth) -> |gpu|::Fault::ProviderFailed,
+        _ -> {
+            mutable state: |commands|::State;
+            state.owner = device.queue;
+            state.target = target.handle;
+            state.depth_target = depth_target.handle;
+            state.depth = true;
+            pass.state = state;
+            pass.poisoned = false;
+            target.pending = true;
+            |gpu|::Fault::None
+        }
+    };
+    |gpu|::succeeded(pass.fault)
+}
+
+// Begin an offscreen depth-only pass storing into a sampled Depth32Float texture.
+public machine begin_depth_only(
+    device: @|gpu|::Device,
+    pass: @mutable Pass,
+    depth_target: @mutable |gpu|::Texture,
+    clear_depth: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    pass.fault = match {
+        pass.state.owner != 0 || depth_target.pending -> |gpu|::Fault::Busy,
+        device.queue == 0 || depth_target.handle == 0 || !depth_target.depth || !depth_target.shadow_sampled || depth_target.msaa ->
+            |gpu|::Fault::InvalidResource,
+        device.queue != depth_target.owner -> |gpu|::Fault::WrongDevice,
+        !clear_depth && !depth_target.ready -> |gpu|::Fault::Uninitialized,
+        !|backend|::Encoder::begin_pass_depth_only(device, @mutable pass.stream, depth_target, clear_depth) -> |gpu|::Fault::ProviderFailed,
+        _ -> {
+            mutable state: |commands|::State;
+            state.owner = device.queue;
+            state.target = depth_target.handle;
+            state.depth_target = depth_target.handle;
+            state.depth = true;
+            state.depth_only = true;
+            pass.state = state;
+            pass.poisoned = false;
+            depth_target.pending = true;
+            |gpu|::Fault::None
+        }
+    };
+    |gpu|::succeeded(pass.fault)
+}
+
+// Begin an offscreen 4x MSAA pass resolving color into `target` with a 4x MSAA depth attachment.
+public machine begin_with_msaa_depth(
+    device: @|gpu|::Device,
+    pass: @mutable Pass,
+    target: @mutable |gpu|::Texture,
+    msaa_color: @|gpu|::Texture,
+    msaa_depth: @|gpu|::Texture,
+    clear_color: bool8,
+    clear_depth: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    pass.fault = match {
+        pass.state.owner != 0 || target.pending || msaa_color.pending || msaa_depth.pending -> |gpu|::Fault::Busy,
+        device.queue == 0 || target.handle == 0 || !target.target || target.depth || target.msaa || msaa_color.handle == 0 || !msaa_color.target || msaa_color.depth || !msaa_color.msaa || msaa_depth.handle == 0 || !msaa_depth.depth || !msaa_depth.msaa ->
+            |gpu|::Fault::InvalidResource,
+        device.queue != target.owner || device.queue != msaa_color.owner || device.queue != msaa_depth.owner -> |gpu|::Fault::WrongDevice,
+        target.width != msaa_color.width || target.height != msaa_color.height || target.width != msaa_depth.width || target.height != msaa_depth.height ->
+            |gpu|::Fault::InvalidRange,
+        !|backend|::Encoder::begin_pass_msaa_depth(device, @mutable pass.stream, target, msaa_color, msaa_depth, clear_color, clear_depth) ->
+            |gpu|::Fault::ProviderFailed,
+        _ -> {
+            mutable state: |commands|::State;
+            state.owner = device.queue;
+            state.target = target.handle;
+            state.depth_target = msaa_depth.handle;
+            state.depth = true;
+            state.msaa = true;
+            pass.state = state;
+            pass.poisoned = false;
+            target.pending = true;
+            |gpu|::Fault::None
+        }
+    };
+    |gpu|::succeeded(pass.fault)
+}
+
 // Direct encoding avoids the second traversal for one command.
 public machine record(
     pass: @mutable Pass,

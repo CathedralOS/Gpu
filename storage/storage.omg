@@ -10,6 +10,9 @@ public data Texture {
     width: u32;
     height: u32;
     target: bool8;
+    depth: bool8;
+    shadow_sampled: bool8;
+    msaa: bool8;
     ready: bool8;
     pending: bool8;
 }
@@ -22,6 +25,9 @@ public data Buffer {
 public data Pipeline<Bindings> {
     handle: u64;
     owner: u64;
+    depth_state: u64;
+    depth_only: bool8;
+    msaa: bool8;
     layout: Bindings;
 }
 public data Surface {
@@ -33,7 +39,11 @@ public data Surface {
 public data State<Bindings [copy]> [copy] {
     owner: u64;
     target: u64;
+    depth_target: u64;
     surface: bool8;
+    depth: bool8;
+    depth_only: bool8;
+    msaa: bool8;
     bound: bool8;
     missing: Bindings;
 }

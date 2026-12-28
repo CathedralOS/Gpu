@@ -19,10 +19,77 @@ public machine compile(
 ) -> bool8
     reaches |unsafe|::ForeignCodeExecution
 {
+    compile_internal(device, pipeline, lines, scratch, vertex, fragment, layout, blend, false, false, false, false, 1u64)
+}
+
+public machine compile_depth(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    vertex: @[u8],
+    fragment: @[u8],
+    layout: |gpu|::Layout,
+    blend: bool8,
+    depth_test: bool8,
+    depth_write: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    compile_internal(device, pipeline, lines, scratch, vertex, fragment, layout, blend, true, depth_test, depth_write, false, 1u64)
+}
+
+public machine compile_depth_only(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    vertex: @[u8],
+    layout: |gpu|::Layout
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    compile_internal(device, pipeline, lines, scratch, vertex, "", layout, false, true, true, true, true, 1u64)
+}
+
+public machine compile_msaa_depth(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    vertex: @[u8],
+    fragment: @[u8],
+    layout: |gpu|::Layout,
+    blend: bool8,
+    depth_test: bool8,
+    depth_write: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    compile_internal(device, pipeline, lines, scratch, vertex, fragment, layout, blend, true, depth_test, depth_write, false, 4u64)
+}
+
+machine compile_internal(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    vertex: @[u8],
+    fragment: @[u8],
+    layout: |gpu|::Layout,
+    blend: bool8,
+    has_depth: bool8,
+    depth_test: bool8,
+    depth_write: bool8,
+    depth_only: bool8,
+    sample_count: u64
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
     let count: u64 = join(lines, scratch, 0, 0);
     let ok: bool8 = match device.queue != 0 && pipeline.handle == 0 && layout.vertices < 2147483648u32 && layout.fragments < 2147483648u32 && layout.textures < 65536
             && count != 0 && count <= scratch.length {
-        true -> create_pipeline(device, pipeline, @scratch[..count], vertex, fragment, blend),
+        true -> create_pipeline(device, pipeline, @scratch[..count], vertex, fragment, blend, has_depth, depth_test, depth_write, depth_only, sample_count),
         false -> false
     };
     match ok {
@@ -84,7 +151,12 @@ machine create_pipeline(
     source: @[u8],
     vertex: @[u8],
     fragment: @[u8],
-    blend: bool8
+    blend: bool8,
+    has_depth: bool8,
+    depth_test: bool8,
+    depth_write: bool8,
+    depth_only: bool8,
+    sample_count: u64
 ) -> bool8
     reaches |unsafe|::ForeignCodeExecution
 {
@@ -96,32 +168,87 @@ machine create_pipeline(
     };
     |objc|::release(text);
     let vertex_function: u64 = function(library, vertex);
-    let fragment_function: u64 = function(library, fragment);
-    let ready: bool8 = match vertex_function != 0 && fragment_function != 0 {
+    let fragment_function: u64 = match depth_only {
+        true -> 0u64,
+        false -> function(library, fragment)
+    };
+    let ready: bool8 = match vertex_function != 0 && (depth_only || fragment_function != 0) {
         true -> {
             let descriptor: u64 = |objc|::create("MTLRenderPipelineDescriptor\0");
             |io|::Native::set(descriptor, |objc|::selector("setVertexFunction:\0"), vertex_function);
-            |io|::Native::set(descriptor, |objc|::selector("setFragmentFunction:\0"), fragment_function);
-            let color: u64 = |metal|::color_attachment(descriptor);
-            |io|::Native::set(color, |objc|::selector("setPixelFormat:\0"), 80);
-            match blend {
+            match depth_only {
+                false -> {
+                    |io|::Native::set(descriptor, |objc|::selector("setFragmentFunction:\0"), fragment_function);
+                    let color: u64 = |metal|::color_attachment(descriptor);
+                    |io|::Native::set(color, |objc|::selector("setPixelFormat:\0"), 80);
+                    match blend {
+                        true -> {
+                            |io|::Native::set(color, |objc|::selector("setBlendingEnabled:\0"), 1);
+                            |io|::Native::set(color, |objc|::selector("setSourceRGBBlendFactor:\0"), 4);
+                            |io|::Native::set(color, |objc|::selector("setDestinationRGBBlendFactor:\0"), 5);
+                            |io|::Native::set(color, |objc|::selector("setSourceAlphaBlendFactor:\0"), 1);
+                            |io|::Native::set(color, |objc|::selector("setDestinationAlphaBlendFactor:\0"), 5);
+                        },
+                        false -> {}
+                    };
+                },
+                true -> {}
+            };
+            match sample_count > 1u64 {
                 true -> {
-                    |io|::Native::set(color, |objc|::selector("setBlendingEnabled:\0"), 1);
-                    |io|::Native::set(color, |objc|::selector("setSourceRGBBlendFactor:\0"), 4);
-                    |io|::Native::set(color, |objc|::selector("setDestinationRGBBlendFactor:\0"), 5);
-                    |io|::Native::set(color, |objc|::selector("setSourceAlphaBlendFactor:\0"), 1);
-                    |io|::Native::set(color, |objc|::selector("setDestinationAlphaBlendFactor:\0"), 5);
+                    |io|::Native::set(descriptor, |objc|::selector("setRasterSampleCount:\0"), sample_count);
                 },
                 false -> {}
             };
-            pipeline.handle = |io|::Native::two(device.handle, |objc|::selector("newRenderPipelineStateWithDescriptor:error:\0"), descriptor, 0);
-            |objc|::release(descriptor);
-            match pipeline.handle != 0 {
+            match has_depth {
                 true -> {
+                    |io|::Native::set(descriptor, |objc|::selector("setDepthAttachmentPixelFormat:\0"), 252u64);
+                },
+                false -> {}
+            };
+            let pso: u64 = |io|::Native::two(device.handle, |objc|::selector("newRenderPipelineStateWithDescriptor:error:\0"), descriptor, 0);
+            |objc|::release(descriptor);
+            let dss: u64 = match has_depth && pso != 0 {
+                true -> {
+                    let dsd: u64 = |objc|::create("MTLDepthStencilDescriptor\0");
+                    // MTLCompareFunctionLessEqual = 3, MTLCompareFunctionAlways = 7.
+                    |io|::Native::set(
+                        dsd,
+                        |objc|::selector("setDepthCompareFunction:\0"),
+                        match depth_test {
+                            true -> 3u64,
+                            false -> 7u64
+                        }
+                    );
+                    |io|::Native::set(
+                        dsd,
+                        |objc|::selector("setDepthWriteEnabled:\0"),
+                        match depth_write {
+                            true -> 1u64,
+                            false -> 0u64
+                        }
+                    );
+                    let state: u64 = |io|::Native::one(device.handle, |objc|::selector("newDepthStencilStateWithDescriptor:\0"), dsd);
+                    |objc|::release(dsd);
+                    state
+                },
+                false -> 0u64
+            };
+            let ok: bool8 = pso != 0 && (!has_depth || dss != 0);
+            match ok {
+                true -> {
+                    pipeline.handle = pso;
+                    pipeline.depth_state = dss;
+                    pipeline.depth_only = depth_only;
+                    pipeline.msaa = sample_count > 1u64;
                     pipeline.owner = |io|::Native::get(device.queue, |objc|::selector("retain\0"));
                     true
                 },
-                false -> false
+                false -> {
+                    |objc|::release(pso);
+                    |objc|::release(dss);
+                    false
+                }
             }
         },
         false -> false

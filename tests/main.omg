@@ -82,6 +82,178 @@ machine lifecycle(
     checked
 }
 
+// Verify hardware Depth32Float testing: draw a near green quad at z=0.25 first,
+// then draw a far red quad at z=0.75 second. With LessEqual depth testing, the
+// near green quad must occlude the far red quad.
+machine depth_check(
+    device: @|gpu|::Device
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    mutable color: |gpu|::Texture;
+    mutable depth: |gpu|::Texture;
+    mutable pipe: |gpu|::Pipeline;
+    mutable pass: |recording|::Pass;
+    mutable pixels: [u8; 4];
+    mutable scratch: [u8; 2048];
+    let shader: [@[u8]; 16] = [
+        "#include <metal_stdlib>",
+        "using namespace metal;",
+        "struct VOut { float4 pos [[position]]; float4 col; };",
+        "vertex VOut vs_depth(uint vid [[vertex_id]], constant uint* cfg [[buffer(0)]]) {",
+        "    float2 pts[3] = { float2(-1,-1), float2(3,-1), float2(-1,3) };",
+        "    VOut o;",
+        "    float z = (cfg[0] == 0u) ? 0.25f : 0.75f;",
+        "    o.pos = float4(pts[vid], z, 1.0f);",
+        "    o.col = (cfg[0] == 0u) ? float4(0.0f, 1.0f, 0.0f, 1.0f) : float4(1.0f, 0.0f, 0.0f, 1.0f);",
+        "    return o;",
+        "}",
+        "fragment float4 fs_depth(VOut in [[stage_in]]) {",
+        "    return in.col;",
+        "}",
+        "// end",
+        ""
+    ];
+    let near_cfg: [u32; 1] = [0u32];
+    let far_cfg: [u32; 1] = [1u32];
+    let ready: bool8 = |resources|::create_texture(device, @mutable color, 1, 1, true) && |resources|::create_depth_texture(device, @mutable depth, 1, 1)
+        && |shaders|::compile_depth(
+        device,
+        @mutable pipe,
+        @shader[..],
+        @mutable scratch[..],
+        "vs_depth",
+        "fs_depth",
+        |gpu|::Layout { vertices: 1, fragments: 0, textures: 0 },
+        false,
+        true,
+        true
+    );
+    let began: bool8 = ready && |recording|::begin_with_depth(device, @mutable pass, @mutable color, @depth, true, true);
+    let batch: [|commands|::Command; 5] = [
+        |commands|::Command::Pipeline { pipeline: @pipe },
+        |commands|::Command::VertexWords { slot: 0, words: @near_cfg[..] },
+        |commands|::Command::Draw { first: 0, count: 3, instances: 1 },
+        |commands|::Command::VertexWords { slot: 0, words: @far_cfg[..] },
+        |commands|::Command::Draw { first: 0, count: 3, instances: 1 }
+    ];
+    let drawn: bool8 = began && |recording|::batch(@mutable pass, @batch[..]);
+    let done: bool8 = match {
+        drawn -> |submission|::complete(@mutable pass, @mutable color),
+        began -> {
+            _ = |submission|::cancel(@mutable pass, @mutable color);
+            false
+        },
+        _ -> false
+    };
+    let ok: bool8 = done && |resources|::readback(@color, @mutable pixels[..]) && pixels[0] == 0u8 && pixels[1] == 255u8 && pixels[2] == 0u8 && pixels[3] == 255u8;
+    |resources|::destroy_pipeline(@mutable pipe);
+    _ = |resources|::destroy_texture(@mutable depth);
+    _ = |resources|::destroy_texture(@mutable color);
+    ok
+}
+
+// Verify depth-only shadow pass + sampling depth texture in a 4x MSAA resolve pass!
+// Pass 1 (begin_depth_only): render a quad at z=0.40 into a 4x4 shadow depth texture.
+// Pass 2 (begin_with_msaa_depth): sample that depth texture in fragment shader and output
+// green when sampled depth is in [0.35, 0.45], resolving 4x MSAA to BGRA8 target.
+machine shadow_and_msaa_check(
+    device: @|gpu|::Device
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    mutable shadow_depth: |gpu|::Texture;
+    mutable msaa_color: |gpu|::Texture;
+    mutable msaa_depth: |gpu|::Texture;
+    mutable resolve_color: |gpu|::Texture;
+    mutable shadow_pipe: |gpu|::Pipeline;
+    mutable msaa_pipe: |gpu|::Pipeline;
+    mutable pass: |recording|::Pass;
+    mutable pixels: [u8; 16];
+    mutable scratch: [u8; 2048];
+    let shader: [@[u8]; 16] = [
+        "#include <metal_stdlib>",
+        "using namespace metal;",
+        "vertex float4 vs_shadow(uint vid [[vertex_id]]) {",
+        "    float2 pts[3] = { float2(-1,-1), float2(3,-1), float2(-1,3) };",
+        "    return float4(pts[vid], 0.40f, 1.0f);",
+        "}",
+        "vertex float4 vs_full(uint vid [[vertex_id]]) {",
+        "    float2 pts[3] = { float2(-1,-1), float2(3,-1), float2(-1,3) };",
+        "    return float4(pts[vid], 0.50f, 1.0f);",
+        "}",
+        "fragment float4 fs_msaa(depth2d<float> smap [[texture(0)]]) {",
+        "    constexpr sampler s(filter::nearest, address::clamp_to_edge);",
+        "    float d = smap.sample(s, float2(0.5f, 0.5f));",
+        "    return (d > 0.35f && d < 0.45f) ? float4(0.0f, 1.0f, 0.0f, 1.0f) : float4(1.0f, 0.0f, 0.0f, 1.0f);",
+        "}",
+        ""
+    ];
+    let ready: bool8 = |resources|::create_shadow_depth_texture(device, @mutable shadow_depth, 4, 4) && |resources|::create_msaa_color_texture(
+        device,
+        @mutable msaa_color,
+        2,
+        2
+    ) && |resources|::create_msaa_depth_texture(device, @mutable msaa_depth, 2, 2) && |resources|::create_texture(device, @mutable resolve_color, 2, 2, true)
+        && |shaders|::compile_depth_only(
+        device,
+        @mutable shadow_pipe,
+        @shader[..],
+        @mutable scratch[..],
+        "vs_shadow",
+        |gpu|::Layout { vertices: 0, fragments: 0, textures: 0 }
+    ) && |shaders|::compile_msaa_depth(
+        device,
+        @mutable msaa_pipe,
+        @shader[..],
+        @mutable scratch[..],
+        "vs_full",
+        "fs_msaa",
+        |gpu|::Layout { vertices: 0, fragments: 0, textures: 1 },
+        false,
+        true,
+        true
+    );
+    let s_began: bool8 = ready && |recording|::begin_depth_only(device, @mutable pass, @mutable shadow_depth, true);
+    let s_batch: [|commands|::Command; 2] = [
+        |commands|::Command::Pipeline { pipeline: @shadow_pipe },
+        |commands|::Command::Draw { first: 0, count: 3, instances: 1 }
+    ];
+    let s_drawn: bool8 = s_began && |recording|::batch(@mutable pass, @s_batch[..]);
+    let s_done: bool8 = match {
+        s_drawn -> |submission|::complete(@mutable pass, @mutable shadow_depth),
+        s_began -> {
+            _ = |submission|::cancel(@mutable pass, @mutable shadow_depth);
+            false
+        },
+        _ -> false
+    };
+    let m_began: bool8 = s_done && |recording|::begin_with_msaa_depth(device, @mutable pass, @mutable resolve_color, @msaa_color, @msaa_depth, true, true);
+    let m_batch: [|commands|::Command; 3] = [
+        |commands|::Command::Pipeline { pipeline: @msaa_pipe },
+        |commands|::Command::Texture { slot: 0, texture: @shadow_depth },
+        |commands|::Command::Draw { first: 0, count: 3, instances: 1 }
+    ];
+    let m_drawn: bool8 = m_began && |recording|::batch(@mutable pass, @m_batch[..]);
+    let m_done: bool8 = match {
+        m_drawn -> |submission|::complete(@mutable pass, @mutable resolve_color),
+        m_began -> {
+            _ = |submission|::cancel(@mutable pass, @mutable resolve_color);
+            false
+        },
+        _ -> false
+    };
+    let ok: bool8 = m_done && |resources|::readback(@resolve_color, @mutable pixels[..]) && pixels[0] == 0u8 && pixels[1] == 255u8 && pixels[2] == 0u8
+        && pixels[3] == 255u8;
+    |resources|::destroy_pipeline(@mutable shadow_pipe);
+    |resources|::destroy_pipeline(@mutable msaa_pipe);
+    _ = |resources|::destroy_texture(@mutable shadow_depth);
+    _ = |resources|::destroy_texture(@mutable msaa_color);
+    _ = |resources|::destroy_texture(@mutable msaa_depth);
+    _ = |resources|::destroy_texture(@mutable resolve_color);
+    ok
+}
+
 public machine start()
     reaches |unsafe|::ForeignCodeExecution + |process|::ProcessExit
 {
@@ -129,6 +301,8 @@ public machine start()
         pixels[2] != 120 -> 13,
         pixels[3] != 128 -> 14,
         pixels[4] != 10 || pixels[5] != 50 || pixels[6] != 120 || pixels[7] != 128 -> 10,
+        !depth_check(@device) -> 20,
+        !shadow_and_msaa_check(@device) -> 21,
         _ -> 0
     };
     |resources|::destroy_pipeline(@mutable pipeline);

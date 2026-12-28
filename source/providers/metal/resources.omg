@@ -97,6 +97,145 @@ public MetalResources satisfies |backend|::Resources {
         texture.width = width;
         texture.height = height;
         texture.target = target;
+        texture.depth = false;
+        texture.shadow_sampled = false;
+        texture.msaa = false;
+        let created: bool8 = match texture.handle != 0 {
+            true -> {
+                texture.owner = |io|::Native::get(device.queue, |objc|::selector("retain\0"));
+                true
+            },
+            false -> false
+        };
+        created
+    }
+
+    machine create_depth_texture(
+        device: @|gpu|::Device,
+        texture: @mutable |gpu|::Texture,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let descriptor: u64 = |objc|::create("MTLTextureDescriptor\0");
+        |io|::Native::set(descriptor, |objc|::selector("setWidth:\0"), width as u64);
+        |io|::Native::set(descriptor, |objc|::selector("setHeight:\0"), height as u64);
+        // MTLPixelFormatDepth32Float = 252, MTLTextureUsageRenderTarget = 4, MTLStorageModePrivate = 2.
+        |io|::Native::set(descriptor, |objc|::selector("setPixelFormat:\0"), 252u64);
+        |io|::Native::set(descriptor, |objc|::selector("setUsage:\0"), 4u64);
+        |io|::Native::set(descriptor, |objc|::selector("setStorageMode:\0"), 2u64);
+        texture.handle = |io|::Native::one(device.handle, |objc|::selector("newTextureWithDescriptor:\0"), descriptor);
+        |objc|::release(descriptor);
+        texture.width = width;
+        texture.height = height;
+        texture.target = true;
+        texture.depth = true;
+        texture.shadow_sampled = false;
+        texture.msaa = false;
+        let created: bool8 = match texture.handle != 0 {
+            true -> {
+                texture.owner = |io|::Native::get(device.queue, |objc|::selector("retain\0"));
+                true
+            },
+            false -> false
+        };
+        created
+    }
+
+    machine create_shadow_depth_texture(
+        device: @|gpu|::Device,
+        texture: @mutable |gpu|::Texture,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let descriptor: u64 = |objc|::create("MTLTextureDescriptor\0");
+        |io|::Native::set(descriptor, |objc|::selector("setWidth:\0"), width as u64);
+        |io|::Native::set(descriptor, |objc|::selector("setHeight:\0"), height as u64);
+        // MTLPixelFormatDepth32Float = 252, ShaderRead(1)|RenderTarget(4) = 5, StorageModePrivate = 2.
+        |io|::Native::set(descriptor, |objc|::selector("setPixelFormat:\0"), 252u64);
+        |io|::Native::set(descriptor, |objc|::selector("setUsage:\0"), 5u64);
+        |io|::Native::set(descriptor, |objc|::selector("setStorageMode:\0"), 2u64);
+        texture.handle = |io|::Native::one(device.handle, |objc|::selector("newTextureWithDescriptor:\0"), descriptor);
+        |objc|::release(descriptor);
+        texture.width = width;
+        texture.height = height;
+        texture.target = true;
+        texture.depth = true;
+        texture.shadow_sampled = true;
+        texture.msaa = false;
+        let created: bool8 = match texture.handle != 0 {
+            true -> {
+                texture.owner = |io|::Native::get(device.queue, |objc|::selector("retain\0"));
+                true
+            },
+            false -> false
+        };
+        created
+    }
+
+    machine create_msaa_color_texture(
+        device: @|gpu|::Device,
+        texture: @mutable |gpu|::Texture,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let descriptor: u64 = |objc|::create("MTLTextureDescriptor\0");
+        // MTLTextureType2DMultisample = 4, sampleCount = 4, BGRA8Unorm = 80, RenderTarget = 4, Private = 2.
+        |io|::Native::set(descriptor, |objc|::selector("setTextureType:\0"), 4u64);
+        |io|::Native::set(descriptor, |objc|::selector("setSampleCount:\0"), 4u64);
+        |io|::Native::set(descriptor, |objc|::selector("setWidth:\0"), width as u64);
+        |io|::Native::set(descriptor, |objc|::selector("setHeight:\0"), height as u64);
+        |io|::Native::set(descriptor, |objc|::selector("setPixelFormat:\0"), 80u64);
+        |io|::Native::set(descriptor, |objc|::selector("setUsage:\0"), 4u64);
+        |io|::Native::set(descriptor, |objc|::selector("setStorageMode:\0"), 2u64);
+        texture.handle = |io|::Native::one(device.handle, |objc|::selector("newTextureWithDescriptor:\0"), descriptor);
+        |objc|::release(descriptor);
+        texture.width = width;
+        texture.height = height;
+        texture.target = true;
+        texture.depth = false;
+        texture.shadow_sampled = false;
+        texture.msaa = true;
+        let created: bool8 = match texture.handle != 0 {
+            true -> {
+                texture.owner = |io|::Native::get(device.queue, |objc|::selector("retain\0"));
+                true
+            },
+            false -> false
+        };
+        created
+    }
+
+    machine create_msaa_depth_texture(
+        device: @|gpu|::Device,
+        texture: @mutable |gpu|::Texture,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let descriptor: u64 = |objc|::create("MTLTextureDescriptor\0");
+        // MTLTextureType2DMultisample = 4, sampleCount = 4, Depth32Float = 252, RenderTarget = 4, Private = 2.
+        |io|::Native::set(descriptor, |objc|::selector("setTextureType:\0"), 4u64);
+        |io|::Native::set(descriptor, |objc|::selector("setSampleCount:\0"), 4u64);
+        |io|::Native::set(descriptor, |objc|::selector("setWidth:\0"), width as u64);
+        |io|::Native::set(descriptor, |objc|::selector("setHeight:\0"), height as u64);
+        |io|::Native::set(descriptor, |objc|::selector("setPixelFormat:\0"), 252u64);
+        |io|::Native::set(descriptor, |objc|::selector("setUsage:\0"), 4u64);
+        |io|::Native::set(descriptor, |objc|::selector("setStorageMode:\0"), 2u64);
+        texture.handle = |io|::Native::one(device.handle, |objc|::selector("newTextureWithDescriptor:\0"), descriptor);
+        |objc|::release(descriptor);
+        texture.width = width;
+        texture.height = height;
+        texture.target = true;
+        texture.depth = true;
+        texture.shadow_sampled = false;
+        texture.msaa = true;
         let created: bool8 = match texture.handle != 0 {
             true -> {
                 texture.owner = |io|::Native::get(device.queue, |objc|::selector("retain\0"));
@@ -162,6 +301,9 @@ public MetalResources satisfies |backend|::Resources {
         |objc|::release(texture.owner);
         texture.owner = 0;
         texture.handle = 0;
+        texture.depth = false;
+        texture.shadow_sampled = false;
+        texture.msaa = false;
     }
 
     machine create_buffer(
@@ -212,8 +354,12 @@ public MetalResources satisfies |backend|::Resources {
         reaches |unsafe|::ForeignCodeExecution
     {
         |objc|::release(pipeline.handle);
+        |objc|::release(pipeline.depth_state);
         |objc|::release(pipeline.owner);
         pipeline.owner = 0;
         pipeline.handle = 0;
+        pipeline.depth_state = 0;
+        pipeline.depth_only = false;
+        pipeline.msaa = false;
     }
 }

@@ -69,6 +69,8 @@ public machine step(
                     match {
                         pipeline.handle == 0 -> |gpu|::Fault::InvalidResource,
                         pipeline.owner != state.owner -> |gpu|::Fault::WrongDevice,
+                        state.depth != (pipeline.depth_state != 0) || state.depth_only != pipeline.depth_only || state.msaa != pipeline.msaa ->
+                            |gpu|::Fault::WrongTarget,
                         _ -> {
                             state.missing = pipeline.layout;
                             state.bound = true;
@@ -77,9 +79,9 @@ public machine step(
                     },
                 |commands|::Command::Texture { slot, texture } ->
                     match {
-                        texture.handle == 0 -> |gpu|::Fault::InvalidResource,
+                        texture.handle == 0 || texture.msaa || (texture.depth && !texture.shadow_sampled) -> |gpu|::Fault::InvalidResource,
                         texture.owner != state.owner -> |gpu|::Fault::WrongDevice,
-                        !state.surface && texture.handle == state.target -> |gpu|::Fault::Feedback,
+                        (!state.surface && texture.handle == state.target) || (state.depth && texture.handle == state.depth_target) -> |gpu|::Fault::Feedback,
                         texture.pending -> |gpu|::Fault::Busy,
                         !texture.ready -> |gpu|::Fault::Uninitialized,
                         slot >= |commands|::TEXTURE_SLOTS -> |gpu|::Fault::InvalidSlot,
@@ -92,6 +94,14 @@ public machine step(
                         slot >= |commands|::BUFFER_SLOTS -> |gpu|::Fault::InvalidSlot,
                         offset >= buffer.length || offset % 4u64 != 0 -> |gpu|::Fault::InvalidRange,
                         _ -> supplied(@mutable state.missing.vertices, slot)
+                    },
+                |commands|::Command::FragmentBuffer { slot, buffer, offset } ->
+                    match {
+                        buffer.handle == 0 -> |gpu|::Fault::InvalidResource,
+                        buffer.owner != state.owner -> |gpu|::Fault::WrongDevice,
+                        slot >= |commands|::BUFFER_SLOTS -> |gpu|::Fault::InvalidSlot,
+                        offset >= buffer.length || offset % 4u64 != 0 -> |gpu|::Fault::InvalidRange,
+                        _ -> supplied(@mutable state.missing.fragments, slot)
                     },
                 |commands|::Command::VertexWords { slot, words } -> inline_words(@mutable state.missing.vertices, slot, words.length),
                 |commands|::Command::FragmentWords { slot, words } -> inline_words(@mutable state.missing.fragments, slot, words.length),

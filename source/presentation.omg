@@ -57,6 +57,72 @@ public machine begin(
     |gpu|::succeeded(pass.fault)
 }
 
+public machine begin_with_depth(
+    device: @|gpu|::Device,
+    surface: @|gpu|::Surface,
+    pass: @mutable |recording|::Pass,
+    depth_target: @|gpu|::Texture,
+    clear_color: bool8,
+    clear_depth: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution + |authority|::SurfacePresentation
+{
+    pass.fault = match {
+        pass.state.owner != 0 || depth_target.pending -> |gpu|::Fault::Busy,
+        device.queue == 0 || surface.handle == 0 || depth_target.handle == 0 || !depth_target.depth || depth_target.msaa -> |gpu|::Fault::InvalidResource,
+        device.queue != surface.owner || device.queue != depth_target.owner -> |gpu|::Fault::WrongDevice,
+        !|backend|::Presentation::begin_surface_depth(device, @mutable pass.stream, surface, depth_target, clear_color, clear_depth) ->
+            |gpu|::Fault::ProviderFailed,
+        _ -> {
+            mutable state: |commands|::State;
+            state.owner = device.queue;
+            state.surface = true;
+            state.depth = true;
+            state.target = surface.handle;
+            state.depth_target = depth_target.handle;
+            pass.state = state;
+            pass.poisoned = false;
+            |gpu|::Fault::None
+        }
+    };
+    |gpu|::succeeded(pass.fault)
+}
+
+public machine begin_with_msaa_depth(
+    device: @|gpu|::Device,
+    surface: @|gpu|::Surface,
+    pass: @mutable |recording|::Pass,
+    msaa_color: @|gpu|::Texture,
+    msaa_depth: @|gpu|::Texture,
+    clear_color: bool8,
+    clear_depth: bool8
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution + |authority|::SurfacePresentation
+{
+    pass.fault = match {
+        pass.state.owner != 0 || msaa_color.pending || msaa_depth.pending -> |gpu|::Fault::Busy,
+        device.queue == 0 || surface.handle == 0 || msaa_color.handle == 0 || !msaa_color.target || msaa_color.depth || !msaa_color.msaa || msaa_depth.handle == 0 || !msaa_depth.depth || !msaa_depth.msaa ->
+            |gpu|::Fault::InvalidResource,
+        device.queue != surface.owner || device.queue != msaa_color.owner || device.queue != msaa_depth.owner -> |gpu|::Fault::WrongDevice,
+        msaa_color.width != msaa_depth.width || msaa_color.height != msaa_depth.height -> |gpu|::Fault::InvalidRange,
+        !|backend|::Presentation::begin_surface_msaa_depth(device, @mutable pass.stream, surface, msaa_color, msaa_depth, clear_color, clear_depth) ->
+            |gpu|::Fault::ProviderFailed,
+        _ -> {
+            mutable state: |commands|::State;
+            state.owner = device.queue;
+            state.surface = true;
+            state.depth = true;
+            state.msaa = true;
+            state.target = surface.handle;
+            state.depth_target = msaa_depth.handle;
+            pass.state = state;
+            pass.poisoned = false;
+            |gpu|::Fault::None
+        }
+    };
+    |gpu|::succeeded(pass.fault)
+}
+
 public machine present(
     pass: @mutable |recording|::Pass
 ) -> bool8
