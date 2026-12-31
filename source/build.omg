@@ -19,10 +19,16 @@ machine bind_d3d11_com<'selection>(
     Build::bind_native::<|d3d_com|::D3D11Dll::create_device_and_swap_chain>(builder, windows_x86_64, |native|::ForeignBinding::DllImport {
         import: |native|::DllImport::PeByName { library: "d3d11.dll", export: "D3D11CreateDeviceAndSwapChain" }
     });
+    Build::bind_native::<|d3d_com|::D3DCompilerDll::compile>(builder, windows_x86_64, |native|::ForeignBinding::DllImport {
+        import: |native|::DllImport::PeByName { library: "d3dcompiler_47.dll", export: "D3DCompile" }
+    });
     Build::bind_native::<|d3d_com|::NtdllMem::copy_mem>(builder, windows_x86_64, |native|::ForeignBinding::DllImport {
         import: |native|::DllImport::PeByName { library: "ntdll.dll", export: "memcpy" }
     });
     Build::bind_native::<|d3d_com|::ComTableIssuer::issue_unknown>(builder, windows_x86_64, |native|::ForeignBinding::DllImport {
+        import: |native|::DllImport::PeByName { library: "ntdll.dll", export: "memcpy" }
+    });
+    Build::bind_native::<|d3d_com|::ComTableIssuer::issue_blob>(builder, windows_x86_64, |native|::ForeignBinding::DllImport {
         import: |native|::DllImport::PeByName { library: "ntdll.dll", export: "memcpy" }
     });
     Build::bind_native::<|d3d_com|::ComTableIssuer::issue_swap_chain>(builder, windows_x86_64, |native|::ForeignBinding::DllImport {
@@ -41,6 +47,18 @@ machine bind_d3d11_com<'selection>(
         field: |reflect|::field(|d3d_com|::IUnknownVtblFields::release)
     };
     Build::bind_native::<|d3d_com|::ComUnknown::release>(builder, windows_x86_64, u0);
+
+    // ID3DBlob
+    let b0: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|d3d_com|::D3DBlob::get_buffer_pointer::vtbl),
+        field: |reflect|::field(|d3d_com|::ID3DBlobVtblFields::get_buffer_pointer)
+    };
+    Build::bind_native::<|d3d_com|::D3DBlob::get_buffer_pointer>(builder, windows_x86_64, b0);
+    let b1: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|d3d_com|::D3DBlob::get_buffer_size::vtbl),
+        field: |reflect|::field(|d3d_com|::ID3DBlobVtblFields::get_buffer_size)
+    };
+    Build::bind_native::<|d3d_com|::D3DBlob::get_buffer_size>(builder, windows_x86_64, b1);
 
     // IDXGISwapChain
     let s0: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
@@ -90,6 +108,26 @@ machine bind_d3d11_com<'selection>(
         field: |reflect|::field(|d3d_com|::ID3D11DeviceVtblFields::create_sampler_state)
     };
     Build::bind_native::<|d3d_com|::D3D11Device::create_sampler_state>(builder, windows_x86_64, d6);
+    let d7: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|d3d_com|::D3D11Device::create_vertex_shader::vtbl),
+        field: |reflect|::field(|d3d_com|::ID3D11DeviceVtblFields::create_vertex_shader)
+    };
+    Build::bind_native::<|d3d_com|::D3D11Device::create_vertex_shader>(builder, windows_x86_64, d7);
+    let d8: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|d3d_com|::D3D11Device::create_pixel_shader::vtbl),
+        field: |reflect|::field(|d3d_com|::ID3D11DeviceVtblFields::create_pixel_shader)
+    };
+    Build::bind_native::<|d3d_com|::D3D11Device::create_pixel_shader>(builder, windows_x86_64, d8);
+    let d9: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|d3d_com|::D3D11Device::create_blend_state::vtbl),
+        field: |reflect|::field(|d3d_com|::ID3D11DeviceVtblFields::create_blend_state)
+    };
+    Build::bind_native::<|d3d_com|::D3D11Device::create_blend_state>(builder, windows_x86_64, d9);
+    let d10: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|d3d_com|::D3D11Device::create_depth_stencil_state::vtbl),
+        field: |reflect|::field(|d3d_com|::ID3D11DeviceVtblFields::create_depth_stencil_state)
+    };
+    Build::bind_native::<|d3d_com|::D3D11Device::create_depth_stencil_state>(builder, windows_x86_64, d10);
 
     // ID3D11DeviceContext
     let c0: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {

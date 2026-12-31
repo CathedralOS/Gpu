@@ -1,0 +1,261 @@
+// Direct3D 11 HLSL Shader Compiler (`d3dcompiler_47.dll!D3DCompile`) for CathedralOS/Gpu.
+// Mirrors `providers/metal/shader.omg`'s exact `compile`, `compile_depth`, `compile_depth_only`,
+// and `compile_msaa_depth` APIs so callers compile HLSL pipelines on Windows x86_64.
+use {omega}/language/core/collections/slice.omg as slices;
+use {omega}/language/core/memory/unsafe.omg as trust;
+use gpu.omg;
+use providers/d3d11/com.omg as com;
+
+const D3DCOMPILE_OPT_L3: u32 = 32768u32;
+
+public machine compile(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    vertex: @[u8],
+    fragment: @[u8],
+    layout: |gpu|::Layout,
+    blend: bool8
+) -> bool8
+    reaches |trust|::ForeignCodeExecution
+{
+    compile_internal(device, pipeline, lines, scratch, vertex, fragment, layout, blend, false, false, false, false, 1u64)
+}
+
+public machine compile_depth(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    vertex: @[u8],
+    fragment: @[u8],
+    layout: |gpu|::Layout,
+    blend: bool8,
+    depth_test: bool8,
+    depth_write: bool8
+) -> bool8
+    reaches |trust|::ForeignCodeExecution
+{
+    compile_internal(device, pipeline, lines, scratch, vertex, fragment, layout, blend, true, depth_test, depth_write, false, 1u64)
+}
+
+public machine compile_depth_only(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    vertex: @[u8],
+    layout: |gpu|::Layout
+) -> bool8
+    reaches |trust|::ForeignCodeExecution
+{
+    compile_internal(device, pipeline, lines, scratch, vertex, "", layout, false, true, true, true, true, 1u64)
+}
+
+public machine compile_msaa_depth(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    vertex: @[u8],
+    fragment: @[u8],
+    layout: |gpu|::Layout,
+    blend: bool8,
+    depth_test: bool8,
+    depth_write: bool8
+) -> bool8
+    reaches |trust|::ForeignCodeExecution
+{
+    compile_internal(device, pipeline, lines, scratch, vertex, fragment, layout, blend, true, depth_test, depth_write, false, 4u64)
+}
+
+machine join(
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    index: u64,
+    written: u64
+) -> u64
+    requires index <= lines.length && written <= scratch.length
+    terminates by lines.length - index
+{
+    let out: u64 = match index < lines.length {
+        false -> written,
+        true -> {
+            let line: @[u8] = lines[index];
+            let need: u64 = line.length +| 1u64;
+            match need <= scratch.length -| written {
+                false -> 0u64,
+                true -> {
+                    _ = |slices|::copy_range::<u8>(line, scratch, 0u64, written, line.length);
+                    let nl: u64 = written +| line.length;
+                    match nl < scratch.length {
+                        true -> {
+                            scratch[nl] = 10u8;
+                            join(lines, scratch, index + 1u64, nl + 1u64)
+                        },
+                        false -> 0u64
+                    }
+                }
+            }
+        }
+    };
+    out
+}
+
+machine copy_cstr(
+    src: @[u8],
+    dst: @mutable [u8]
+) -> bool8 {
+    let ok: bool8 = match src.length > 0u64 && src.length < dst.length {
+        true -> {
+            _ = |slices|::copy_range::<u8>(src, dst, 0u64, 0u64, src.length);
+            dst[src.length] = 0u8;
+            true
+        },
+        false -> false
+    };
+    ok
+}
+
+machine compile_stage(
+    src: @[u8],
+    entry: @[u8],
+    target: @[u8],
+    blob_out: @mutable u64
+) -> bool8
+    reaches |trust|::ForeignCodeExecution
+{
+    mutable entry_buf: [u8; 64];
+    mutable err_blob: u64 = 0u64;
+    let ok: bool8 = match src.length > 0u64 && target.length > 0u64 && copy_cstr(entry, @mutable entry_buf[..]) {
+        false -> false,
+        true -> {
+            let hr: i32 = |com|::D3DCompilerDll::compile(
+                address_of(@src[0]) as u64,
+                src.length,
+                0u64,
+                0u64,
+                0u64,
+                address_of(@entry_buf[0]) as u64,
+                address_of(@target[0]) as u64,
+                D3DCOMPILE_OPT_L3,
+                0u32,
+                blob_out,
+                @mutable err_blob
+            );
+            |com|::com_release(err_blob);
+            hr >= 0 && $blob_out != 0u64
+        }
+    };
+    ok
+}
+
+machine compile_internal(
+    device: @|gpu|::Device,
+    pipeline: @mutable |gpu|::Pipeline,
+    lines: @[@[u8]],
+    scratch: @mutable [u8],
+    vertex: @[u8],
+    fragment: @[u8],
+    layout: |gpu|::Layout,
+    blend: bool8,
+    has_depth: bool8,
+    depth_test: bool8,
+    depth_write: bool8,
+    depth_only: bool8,
+    sample_count: u64
+) -> bool8
+    reaches |trust|::ForeignCodeExecution
+{
+    let count: u64 = join(lines, scratch, 0u64, 0u64);
+    let ok: bool8 = match device.handle != 0u64 && device.queue != 0u64 && pipeline.handle == 0u64 && count > 0u64 && count <= scratch.length {
+        false -> false,
+        true -> {
+            let src: @[u8] = @scratch[..count];
+            mutable vs_blob: u64 = 0u64;
+            mutable ps_blob: u64 = 0u64;
+            let vs_ok: bool8 = compile_stage(src, vertex, "vs_5_0\0", @mutable vs_blob);
+            let ps_ok: bool8 = vs_ok && (depth_only || compile_stage(src, fragment, "ps_5_0\0", @mutable ps_blob));
+            let built: bool8 = match ps_ok {
+                false -> false,
+                true -> {
+                    let dv: @|com|::ID3D11DeviceVtbl in |com|::ID3D11DeviceVtblFields::DeviceVtbl =
+                        |com|::ComTableIssuer::issue_device(|com|::com_vtbl_address(device.handle), 0u64, 0u64);
+                    let vbv: @|com|::ID3DBlobVtbl in |com|::ID3DBlobVtblFields::BlobVtbl =
+                        |com|::ComTableIssuer::issue_blob(|com|::com_vtbl_address(vs_blob), 0u64, 0u64);
+                    let vs_ptr: u64 = |com|::D3DBlob::get_buffer_pointer(vbv, vs_blob);
+                    let vs_len: u64 = |com|::D3DBlob::get_buffer_size(vbv, vs_blob);
+                    mutable vs_shader: u64 = 0u64;
+                    let hr_vs: i32 = |com|::D3D11Device::create_vertex_shader(dv, device.handle, vs_ptr, vs_len, 0u64, @mutable vs_shader);
+
+                    mutable ps_shader: u64 = 0u64;
+                    let hr_ps: i32 = match depth_only {
+                        true -> 0,
+                        false -> {
+                            let pbv: @|com|::ID3DBlobVtbl in |com|::ID3DBlobVtblFields::BlobVtbl =
+                                |com|::ComTableIssuer::issue_blob(|com|::com_vtbl_address(ps_blob), 0u64, 0u64);
+                            let ps_ptr: u64 = |com|::D3DBlob::get_buffer_pointer(pbv, ps_blob);
+                            let ps_len: u64 = |com|::D3DBlob::get_buffer_size(pbv, ps_blob);
+                            |com|::D3D11Device::create_pixel_shader(dv, device.handle, ps_ptr, ps_len, 0u64, @mutable ps_shader)
+                        }
+                    };
+
+                    mutable blend_ptr: u64 = 0u64;
+                    match blend && hr_vs >= 0 && hr_ps >= 0 {
+                        true -> {
+                            mutable bd: |com|::D3D11BlendDesc;
+                            bd.rt0_blend_enable = 1;
+                            bd.rt0_src_blend = 5u32;        // D3D11_BLEND_SRC_ALPHA
+                            bd.rt0_dest_blend = 6u32;       // D3D11_BLEND_INV_SRC_ALPHA
+                            bd.rt0_blend_op = 1u32;         // D3D11_BLEND_OP_ADD
+                            bd.rt0_src_blend_alpha = 2u32;  // D3D11_BLEND_ONE
+                            bd.rt0_dest_blend_alpha = 6u32; // D3D11_BLEND_INV_SRC_ALPHA
+                            bd.rt0_blend_op_alpha = 1u32;
+                            bd.rt0_write_mask = 15u32;      // D3D11_COLOR_WRITE_ENABLE_ALL
+                            _ = |com|::D3D11Device::create_blend_state(dv, device.handle, @bd, @mutable blend_ptr);
+                        },
+                        false -> {}
+                    };
+
+                    mutable ds_ptr: u64 = 0u64;
+                    match has_depth && hr_vs >= 0 && hr_ps >= 0 {
+                        true -> {
+                            mutable dd: |com|::D3D11DepthStencilDesc;
+                            dd.depth_enable = match depth_test { true -> 1, false -> 0 };
+                            dd.depth_write_mask = match depth_write { true -> 1u32, false -> 0u32 };
+                            dd.depth_func = 2u32; // D3D11_COMPARISON_LESS
+                            _ = |com|::D3D11Device::create_depth_stencil_state(dv, device.handle, @dd, @mutable ds_ptr);
+                        },
+                        false -> {}
+                    };
+
+                    match hr_vs >= 0 && hr_ps >= 0 && vs_shader != 0u64 {
+                        true -> {
+                            pipeline.handle = vs_shader;
+                            pipeline.ps = ps_shader;
+                            pipeline.blend_state = blend_ptr;
+                            pipeline.depth_state = ds_ptr;
+                            pipeline.owner = device.queue;
+                            pipeline.depth_only = depth_only;
+                            pipeline.msaa = sample_count > 1u64;
+                            pipeline.layout = layout;
+                            true
+                        },
+                        false -> {
+                            |com|::com_release(ds_ptr);
+                            |com|::com_release(blend_ptr);
+                            |com|::com_release(ps_shader);
+                            |com|::com_release(vs_shader);
+                            false
+                        }
+                    }
+                }
+            };
+            |com|::com_release(ps_blob);
+            |com|::com_release(vs_blob);
+            built
+        }
+    };
+    ok
+}

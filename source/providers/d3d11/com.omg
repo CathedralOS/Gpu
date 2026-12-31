@@ -125,6 +125,34 @@ public data D3D11SamplerDescFields {
 }
 public data D3D11SamplerDesc = |c_layout|::CLayout<D3D11SamplerDescFields>;
 
+public data D3D11BlendDescFields {
+    alpha_to_coverage: i32;
+    independent_blend: i32;
+    rt0_blend_enable: i32;
+    rt0_src_blend: u32;
+    rt0_dest_blend: u32;
+    rt0_blend_op: u32;
+    rt0_src_blend_alpha: u32;
+    rt0_dest_blend_alpha: u32;
+    rt0_blend_op_alpha: u32;
+    rt0_write_mask: u32;
+    rt_rest: [u32; 56];
+}
+public data D3D11BlendDesc = |c_layout|::CLayout<D3D11BlendDescFields>;
+
+public data D3D11DepthStencilDescFields {
+    depth_enable: i32;
+    depth_write_mask: u32;
+    depth_func: u32;
+    stencil_enable: i32;
+    stencil_read_mask: u8;
+    stencil_write_mask: u8;
+    pad_s: u16;
+    front_face: [u32; 4];
+    back_face: [u32; 4];
+}
+public data D3D11DepthStencilDesc = |c_layout|::CLayout<D3D11DepthStencilDescFields>;
+
 public data DxgiSwapChainDescFields {
     width: u32;
     height: u32;
@@ -152,6 +180,13 @@ public data IUnknownVtblFields {
     release: address;         // 2
 }
 public data IUnknownVtbl = |c_layout|::CLayout<IUnknownVtblFields>;
+
+public data ID3DBlobVtblFields {
+    pad0: [address; 3];
+    get_buffer_pointer: address; // 3
+    get_buffer_size: address;    // 4
+}
+public data ID3DBlobVtbl = |c_layout|::CLayout<ID3DBlobVtblFields>;
 
 public data IDXGISwapChainVtblFields {
     pad0: [address; 8];
@@ -224,12 +259,16 @@ public data ID3D11DeviceContextVtblFields {
 public data ID3D11DeviceContextVtbl = |c_layout|::CLayout<ID3D11DeviceContextVtblFields>;
 
 public domain IUnknownVtblFields::UnknownVtbl access |layout|::IssuedBy<|reflect|::callable(ComTableIssuer::issue_unknown)>;
+public domain ID3DBlobVtblFields::BlobVtbl access |layout|::IssuedBy<|reflect|::callable(ComTableIssuer::issue_blob)>;
 public domain IDXGISwapChainVtblFields::SwapChainVtbl access |layout|::IssuedBy<|reflect|::callable(ComTableIssuer::issue_swap_chain)>;
 public domain ID3D11DeviceVtblFields::DeviceVtbl access |layout|::IssuedBy<|reflect|::callable(ComTableIssuer::issue_device)>;
 public domain ID3D11DeviceContextVtblFields::ContextVtbl access |layout|::IssuedBy<|reflect|::callable(ComTableIssuer::issue_context)>;
 
 public boundary trait ComTableIssuer: |abi|::Calling<|com_abi|::Win64DllCalling> {
     machine issue_unknown(vtbl: u64, src: u64, count: u64) -> @IUnknownVtbl in IUnknownVtblFields::UnknownVtbl
+    reaches |trust|::ForeignCodeExecution;
+
+    machine issue_blob(vtbl: u64, src: u64, count: u64) -> @ID3DBlobVtbl in ID3DBlobVtblFields::BlobVtbl
     reaches |trust|::ForeignCodeExecution;
 
     machine issue_swap_chain(vtbl: u64, src: u64, count: u64) -> @IDXGISwapChainVtbl in IDXGISwapChainVtblFields::SwapChainVtbl
@@ -244,6 +283,31 @@ public boundary trait ComTableIssuer: |abi|::Calling<|com_abi|::Win64DllCalling>
 
 public boundary trait NtdllMem: |abi|::Calling<|com_abi|::Win64DllCalling> {
     machine copy_mem(dst: u64, src: u64, bytes: u64) -> u64
+    reaches |trust|::ForeignCodeExecution;
+}
+
+public boundary trait D3DCompilerDll: |abi|::Calling<|com_abi|::Win64DllCalling> {
+    machine compile(
+        src_data: u64,
+        src_size: u64,
+        source_name: u64,
+        defines: u64,
+        include: u64,
+        entrypoint: u64,
+        target: u64,
+        flags1: u32,
+        flags2: u32,
+        code_out: @mutable u64,
+        err_out: @mutable u64
+    ) -> i32
+    reaches |trust|::ForeignCodeExecution;
+}
+
+public boundary trait D3DBlob: |abi|::Calling<|com_abi|::Win64ComCalling> {
+    machine get_buffer_pointer(vtbl: @ID3DBlobVtbl in ID3DBlobVtblFields::BlobVtbl, obj: u64) -> u64
+    reaches |trust|::ForeignCodeExecution;
+
+    machine get_buffer_size(vtbl: @ID3DBlobVtbl in ID3DBlobVtblFields::BlobVtbl, obj: u64) -> u64
     reaches |trust|::ForeignCodeExecution;
 }
 
@@ -357,6 +421,42 @@ public boundary trait D3D11Device: |abi|::Calling<|com_abi|::Win64ComCalling> {
         obj: u64,
         desc: @D3D11SamplerDesc,
         sampler_out: @mutable u64
+    ) -> i32
+    reaches |trust|::ForeignCodeExecution;
+
+    machine create_vertex_shader(
+        vtbl: @ID3D11DeviceVtbl in ID3D11DeviceVtblFields::DeviceVtbl,
+        obj: u64,
+        bytecode: u64,
+        bytecode_len: u64,
+        class_linkage: u64,
+        shader_out: @mutable u64
+    ) -> i32
+    reaches |trust|::ForeignCodeExecution;
+
+    machine create_pixel_shader(
+        vtbl: @ID3D11DeviceVtbl in ID3D11DeviceVtblFields::DeviceVtbl,
+        obj: u64,
+        bytecode: u64,
+        bytecode_len: u64,
+        class_linkage: u64,
+        shader_out: @mutable u64
+    ) -> i32
+    reaches |trust|::ForeignCodeExecution;
+
+    machine create_blend_state(
+        vtbl: @ID3D11DeviceVtbl in ID3D11DeviceVtblFields::DeviceVtbl,
+        obj: u64,
+        desc: @D3D11BlendDesc,
+        state_out: @mutable u64
+    ) -> i32
+    reaches |trust|::ForeignCodeExecution;
+
+    machine create_depth_stencil_state(
+        vtbl: @ID3D11DeviceVtbl in ID3D11DeviceVtblFields::DeviceVtbl,
+        obj: u64,
+        desc: @D3D11DepthStencilDesc,
+        state_out: @mutable u64
     ) -> i32
     reaches |trust|::ForeignCodeExecution;
 }
