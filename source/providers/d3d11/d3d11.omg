@@ -83,6 +83,8 @@ machine begin_rt(
             stream.drawable = drawable;
             stream.attachment = rtv;
             stream.inline_cb = device.inline_cb;
+            stream.inline_vs_cb1 = device.inline_vs_cb1;
+            stream.inline_ps_cb = device.inline_ps_cb;
             true
         }
     };
@@ -97,18 +99,23 @@ machine upload_inline_cb(
 ) -> bool8
     reaches |trust|::ForeignCodeExecution
 {
-    let out: bool8 = match stream.inline_cb != 0u64 && words.length > 0u64 && words.length <= 1024u64 {
+    let cb_handle: u64 = match {
+        !is_vertex -> stream.inline_ps_cb,
+        slot == 0u32 -> stream.inline_cb,
+        _ -> stream.inline_vs_cb1
+    };
+    let out: bool8 = match cb_handle != 0u64 && words.length > 0u64 && words.length <= 1024u64 {
         false -> false,
         true -> {
             let cvt: @|com|::ID3D11DeviceContextVtbl in |com|::ID3D11DeviceContextVtblFields::ContextVtbl = |com|::ComTableIssuer::issue_context(|com|::com_vtbl_address(stream.commands), 0u64, 0u64);
             mutable mapped: |com|::D3D11MappedSubresource;
-            let hr: i32 = |com|::D3D11Context::map(cvt, stream.commands, stream.inline_cb, 0u32, D3D11_MAP_WRITE_DISCARD, 0u32, @mutable mapped);
+            let hr: i32 = |com|::D3D11Context::map(cvt, stream.commands, cb_handle, 0u32, D3D11_MAP_WRITE_DISCARD, 0u32, @mutable mapped);
             match hr >= 0 {
                 false -> false,
                 true -> {
                     _ = |com|::NtdllMem::copy_mem(mapped.p_data as u64, address_of(@words[0]) as u64, words.length *| 4u64);
-                    |com|::D3D11Context::unmap(cvt, stream.commands, stream.inline_cb, 0u32);
-                    let cb: [u64; 1] = [stream.inline_cb];
+                    |com|::D3D11Context::unmap(cvt, stream.commands, cb_handle, 0u32);
+                    let cb: [u64; 1] = [cb_handle];
                     match is_vertex {
                         true -> |com|::D3D11Context::vs_set_constant_buffers(cvt, stream.commands, slot, 1u32, @cb[0]),
                         false -> |com|::D3D11Context::ps_set_constant_buffers(cvt, stream.commands, slot, 1u32, @cb[0])
@@ -291,35 +298,67 @@ public D3D11Presentation satisfies |backend|::Presentation {
         let out: bool8 = match device.handle == 0u64 || view == 0u64 || surface.handle != 0u64 || width == 0u32 || height == 0u32 {
             true -> false,
             false -> {
-                mutable desc: |com|::DxgiSwapChainDesc;
-                desc.width = width;
-                desc.height = height;
-                desc.format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                desc.sample_count = 1u32;
-                desc.buffer_usage = 32u32; // DXGI_USAGE_RENDER_TARGET_OUTPUT
-                desc.buffer_count = 2u32;
-                desc.output_window = view;
-                desc.windowed = 1;
-                desc.swap_effect = 4u32; // DXGI_SWAP_EFFECT_FLIP_DISCARD
+                // Query IDXGIDevice -> IDXGIAdapter -> IDXGIFactory2 from device.handle
+                // so the swap chain is owned by device.handle (not a throwaway device).
+                // IID_IDXGIDevice = {54ec77fa-1377-44e6-8c32-88fd5f44c84c}
+                mutable iid_dxgi_dev: |com|::Guid;
+                iid_dxgi_dev.data1 = 0x54ec_77fau32;
+                iid_dxgi_dev.data2 = 0x1377u16;
+                iid_dxgi_dev.data3 = 0x44e6u16;
+                iid_dxgi_dev.data4 = [0x8cu8, 0x32u8, 0x88u8, 0xfdu8, 0x5fu8, 0x44u8, 0xc8u8, 0x4cu8];
+                mutable dxgi_dev: u64 = 0u64;
+                let uv: @|com|::IUnknownVtbl in |com|::IUnknownVtblFields::UnknownVtbl =
+                    |com|::ComTableIssuer::issue_unknown(|com|::com_vtbl_address(device.handle), 0u64, 0u64);
+                let hr_qi: i32 = |com|::ComUnknown::query_interface(uv, device.handle, @iid_dxgi_dev, @mutable dxgi_dev);
+                mutable adapter: u64 = 0u64;
+                let hr_ad: i32 = match hr_qi >= 0 && dxgi_dev != 0u64 {
+                    true -> {
+                        let ddv: @|com|::IDXGIDeviceVtbl in |com|::IDXGIDeviceVtblFields::DxgiDeviceVtbl =
+                            |com|::ComTableIssuer::issue_dxgi_device(|com|::com_vtbl_address(dxgi_dev), 0u64, 0u64);
+                        |com|::DxgiDevice::get_adapter(ddv, dxgi_dev, @mutable adapter)
+                    },
+                    false -> -1
+                };
+                // IID_IDXGIFactory2 = {50c83a1c-e072-4c48-87b0-3630fa36a6d0}
+                mutable iid_fac2: |com|::Guid;
+                iid_fac2.data1 = 0x50c8_3a1cu32;
+                iid_fac2.data2 = 0xe072u16;
+                iid_fac2.data3 = 0x4c48u16;
+                iid_fac2.data4 = [0x87u8, 0xb0u8, 0x36u8, 0x30u8, 0xfau8, 0x36u8, 0xa6u8, 0xd0u8];
+                mutable factory2: u64 = 0u64;
+                let hr_f2: i32 = match hr_ad >= 0 && adapter != 0u64 {
+                    true -> {
+                        let adv: @|com|::IDXGIAdapterVtbl in |com|::IDXGIAdapterVtblFields::DxgiAdapterVtbl =
+                            |com|::ComTableIssuer::issue_dxgi_adapter(|com|::com_vtbl_address(adapter), 0u64, 0u64);
+                        |com|::DxgiAdapter::get_parent(adv, adapter, @iid_fac2, @mutable factory2)
+                    },
+                    false -> -1
+                };
                 mutable sc_ptr: u64 = 0u64;
-                mutable dev_tmp: u64 = 0u64;
-                mutable ctx_tmp: u64 = 0u64;
-                let hr: i32 = |com|::D3D11Dll::create_device_and_swap_chain(
-                    0u64,
-                    1u32,
-                    0u64,
-                    0u32,
-                    0u64,
-                    0u32,
-                    7u32,
-                    @desc,
-                    @mutable sc_ptr,
-                    @mutable dev_tmp,
-                    0u64,
-                    @mutable ctx_tmp
-                );
-                |com|::com_release(ctx_tmp);
-                |com|::com_release(dev_tmp);
+                let hr: i32 = match hr_f2 >= 0 && factory2 != 0u64 {
+                    true -> {
+                        mutable desc1: |com|::DxgiSwapChainDesc1;
+                        desc1.width = width;
+                        desc1.height = height;
+                        desc1.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                        desc1.stereo = 0;
+                        desc1.sample_count = 1u32;
+                        desc1.sample_quality = 0u32;
+                        desc1.buffer_usage = 32u32; // DXGI_USAGE_RENDER_TARGET_OUTPUT
+                        desc1.buffer_count = 2u32;
+                        desc1.scaling = 0u32; // DXGI_SCALING_STRETCH
+                        desc1.swap_effect = 4u32; // DXGI_SWAP_EFFECT_FLIP_DISCARD
+                        desc1.alpha_mode = 0u32; // DXGI_ALPHA_MODE_UNSPECIFIED
+                        desc1.flags = 0u32;
+                        let f2v: @|com|::IDXGIFactory2Vtbl in |com|::IDXGIFactory2VtblFields::DxgiFactory2Vtbl =
+                            |com|::ComTableIssuer::issue_dxgi_factory2(|com|::com_vtbl_address(factory2), 0u64, 0u64);
+                        |com|::DxgiFactory2::create_swap_chain_for_hwnd(f2v, factory2, device.handle, view, @desc1, 0u64, 0u64, @mutable sc_ptr)
+                    },
+                    false -> -1
+                };
+                |com|::com_release(factory2);
+                |com|::com_release(adapter);
+                |com|::com_release(dxgi_dev);
                 match hr >= 0 && sc_ptr != 0u64 {
                     false -> false,
                     true -> {
@@ -340,15 +379,24 @@ public D3D11Presentation satisfies |backend|::Presentation {
                             true -> {
                                 mutable rtv: u64 = 0u64;
                                 let dv: @|com|::ID3D11DeviceVtbl in |com|::ID3D11DeviceVtblFields::DeviceVtbl = |com|::ComTableIssuer::issue_device(|com|::com_vtbl_address(device.handle), 0u64, 0u64);
-                                _ = |com|::D3D11Device::create_render_target_view(dv, device.handle, back_tex, 0u64, @mutable rtv);
-                                surface.handle = sc_ptr;
-                                surface.owner = device.queue;
-                                surface.view = view;
-                                surface.back_tex = back_tex;
-                                surface.back_rtv = rtv;
-                                surface.width = width;
-                                surface.height = height;
-                                true
+                                let rhr: i32 = |com|::D3D11Device::create_render_target_view(dv, device.handle, back_tex, 0u64, @mutable rtv);
+                                match rhr >= 0 && rtv != 0u64 {
+                                    false -> {
+                                        |com|::com_release(back_tex);
+                                        |com|::com_release(sc_ptr);
+                                        false
+                                    },
+                                    true -> {
+                                        surface.handle = sc_ptr;
+                                        surface.owner = device.queue;
+                                        surface.view = view;
+                                        surface.back_tex = back_tex;
+                                        surface.back_rtv = rtv;
+                                        surface.width = width;
+                                        surface.height = height;
+                                        true
+                                    }
+                                }
                             }
                         }
                     }

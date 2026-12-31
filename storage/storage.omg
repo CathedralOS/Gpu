@@ -4,12 +4,15 @@ public data Device {
     handle: u64;
     queue: u64;
     inline_cb: u64;
+    inline_vs_cb1: u64;
+    inline_ps_cb: u64;
     sampler: u64;
     raster_state: u64;
 }
 public data Texture {
     handle: u64;
     owner: u64;
+    device_handle: u64;
     srv: u64;
     rtv: u64;
     width: u32;
@@ -67,6 +70,8 @@ public data Stream {
     drawable: u64;
     attachment: u64;
     inline_cb: u64;
+    inline_vs_cb1: u64;
+    inline_ps_cb: u64;
 }
 
 public data Pass<Bindings [copy], Failure [copy]> {
