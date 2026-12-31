@@ -247,6 +247,15 @@ public MetalEncoder satisfies |backend|::Encoder {
             },
             |commands|::Command::VertexWords { slot, words } -> constants(stream, slot, words, "setVertexBytes:length:atIndex:\0"),
             |commands|::Command::FragmentWords { slot, words } -> constants(stream, slot, words, "setFragmentBytes:length:atIndex:\0"),
+            |commands|::Command::Scissor { x, y, width, height } -> {
+                mutable rect: |io|::ScissorRect;
+                rect.x = x as u64;
+                rect.y = y as u64;
+                rect.width = width as u64;
+                rect.height = height as u64;
+                |io|::Native::scissor(stream.encoder, |objc|::selector("setScissorRect:\0"), rect);
+                true
+            },
             |commands|::Command::Draw { first, count, instances } -> {
                 |io|::Native::draw(
                     stream.encoder,
@@ -282,6 +291,15 @@ public MetalEncoder satisfies |backend|::Encoder {
     {
         |io|::Native::act(stream.encoder, |objc|::selector("endEncoding\0"));
         finish(stream, true, true)
+    }
+
+    machine submit(
+        stream: @mutable |storage|::Stream
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        |io|::Native::act(stream.encoder, |objc|::selector("endEncoding\0"));
+        finish(stream, true, false)
     }
 
     machine discard(

@@ -269,6 +269,41 @@ public MetalResources satisfies |backend|::Resources {
         ok
     }
 
+    machine upload_region(
+        texture: @|gpu|::Texture,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        rgba: @[u8],
+        stride_bytes: u64
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let ok: bool8 = match rgba.length > 0 {
+            true -> {
+                mutable box: |io|::Region;
+                box.left = x as u64;
+                box.top = y as u64;
+                box.front = 0;
+                box.width = width as u64;
+                box.height = height as u64;
+                box.depth = 1;
+                |io|::Native::upload(
+                    texture.handle,
+                    |objc|::selector("replaceRegion:mipmapLevel:withBytes:bytesPerRow:\0"),
+                    box,
+                    0,
+                    address_of(@rgba[0]) as u64,
+                    stride_bytes
+                );
+                true
+            },
+            false -> false
+        };
+        ok
+    }
+
     machine readback(
         texture: @|gpu|::Texture,
         bgra: @mutable [u8]
@@ -326,6 +361,29 @@ public MetalResources satisfies |backend|::Resources {
                 match buffer.handle != 0 {
                     true -> {
                         buffer.owner = |io|::Native::get(device.queue, |objc|::selector("retain\0"));
+                        true
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        };
+        ok
+    }
+
+    machine update_buffer(
+        buffer: @|gpu|::Buffer,
+        offset_bytes: u64,
+        words: @[u32]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution
+    {
+        let ok: bool8 = match buffer.handle != 0 && words.length > 0 {
+            true -> {
+                let ptr: u64 = |io|::Native::get(buffer.handle, |objc|::selector("contents\0"));
+                match ptr != 0 {
+                    true -> {
+                        _ = |io|::Native::copy_mem(ptr +| offset_bytes, address_of(@words[0]) as u64, words.length *| 4u64);
                         true
                     },
                     false -> false

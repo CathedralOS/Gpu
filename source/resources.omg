@@ -179,6 +179,34 @@ public machine update_texture(
     written
 }
 
+// Sub-rectangle sampled texture update (e.g. dirty glyph/icon atlas rects).
+public machine update_texture_region(
+    texture: @mutable |gpu|::Texture,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    rgba: @[u8],
+    stride_bytes: u64
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let in_bounds: bool8 = texture.handle != 0 && !texture.target && !texture.depth && !texture.msaa && !texture.pending
+        && width > 0 && height > 0 && width <= 16384 && height <= 16384
+        && (x as u64) +| (width as u64) <= (texture.width as u64)
+        && (y as u64) +| (height as u64) <= (texture.height as u64)
+        && stride_bytes >= (width as u64) *| 4u64
+        && rgba.length >= ((height as u64) -| 1u64) *| stride_bytes +| (width as u64) *| 4u64;
+    let written: bool8 = in_bounds && |backend|::Resources::upload_region(texture, x, y, width, height, rgba, stride_bytes);
+    match written {
+        true -> {
+            texture.ready = true;
+        },
+        false -> {}
+    };
+    written
+}
+
 // A failed first upload leaves the slot available for another attempt.
 public machine sampled_texture(
     device: @|gpu|::Device,
@@ -237,6 +265,19 @@ public machine create_buffer(
     reaches |unsafe|::ForeignCodeExecution
 {
     device.queue != 0 && buffer.handle == 0 && words.length > 0 && words.length <= 1073741824u64 && |backend|::Resources::create_buffer(device, buffer, words)
+}
+
+// In-place dynamic buffer update (zero allocation on UMA/D3D11 dynamic buffers).
+public machine update_buffer(
+    buffer: @|gpu|::Buffer,
+    offset_bytes: u64,
+    words: @[u32]
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    let bytes: u64 = words.length *| 4u64;
+    buffer.handle != 0 && words.length > 0 && offset_bytes % 4u64 == 0 && offset_bytes <= buffer.length && bytes <= buffer.length - offset_bytes
+        && |backend|::Resources::update_buffer(buffer, offset_bytes, words)
 }
 
 public machine destroy_buffer(

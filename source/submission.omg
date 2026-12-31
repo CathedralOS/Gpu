@@ -76,7 +76,17 @@ public machine complete(
 ) -> bool8
     reaches |unsafe|::ForeignCodeExecution
 {
-    finish(pass, target, true)
+    finish(pass, target, true, true)
+}
+
+// Non-blocking GPU-to-GPU submission: commits on the queue without stalling the CPU.
+public machine submit(
+    pass: @mutable |recording|::Pass,
+    target: @mutable |gpu|::Texture
+) -> bool8
+    reaches |unsafe|::ForeignCodeExecution
+{
+    finish(pass, target, true, false)
 }
 
 public machine cancel(
@@ -85,13 +95,14 @@ public machine cancel(
 ) -> bool8
     reaches |unsafe|::ForeignCodeExecution
 {
-    finish(pass, target, false)
+    finish(pass, target, false, false)
 }
 
 machine finish(
     pass: @mutable |recording|::Pass,
     target: @mutable |gpu|::Texture,
-    commit: bool8
+    commit: bool8,
+    wait: bool8
 ) -> bool8
     reaches |unsafe|::ForeignCodeExecution
 {
@@ -109,7 +120,10 @@ machine finish(
             pass.state.owner = 0;
             match commit && !pass.poisoned {
                 true -> {
-                    target.ready = |backend|::Encoder::complete(@mutable pass.stream);
+                    target.ready = match wait {
+                        true -> |backend|::Encoder::complete(@mutable pass.stream),
+                        false -> |backend|::Encoder::submit(@mutable pass.stream)
+                    };
                     pass.fault = match target.ready {
                         true -> |gpu|::Fault::None,
                         false -> |gpu|::Fault::ProviderFailed

@@ -9,6 +9,7 @@ public data Command<'frame> [copy] {
     case FragmentBuffer(slot: u32, buffer: @'frame |gpu|::Buffer, offset: u64);
     case VertexWords(slot: u32, words: @'frame [u32]);
     case FragmentWords(slot: u32, words: @'frame [u32]);
+    case Scissor(x: u32, y: u32, width: u32, height: u32);
     case Draw(first: u32, count: u32, instances: u32);
     case Indexed(indices: @'frame |gpu|::Buffer, first: u32, count: u32, instances: u32);
 }

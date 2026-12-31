@@ -105,6 +105,11 @@ public machine step(
                     },
                 |commands|::Command::VertexWords { slot, words } -> inline_words(@mutable state.missing.vertices, slot, words.length),
                 |commands|::Command::FragmentWords { slot, words } -> inline_words(@mutable state.missing.fragments, slot, words.length),
+                |commands|::Command::Scissor { x, y, width, height } ->
+                    match width > 0 && height > 0 {
+                        true -> |gpu|::Fault::None,
+                        false -> |gpu|::Fault::InvalidRange
+                    },
                 |commands|::Command::Draw { first, count, instances } -> draw(state, first, count, instances, 4294967295u64),
                 |commands|::Command::Indexed { indices, first, count, instances } ->
                     match {

@@ -1,0 +1,339 @@
+use {system}/calling/calling.omg as abi;
+
+// Local Microsoft x64 ABI helpers (mirrors system/targets/windows_x86_64/calling.omg).
+machine x64_arg_register(ordinal: u64) -> |abi|::MachineRegister
+requires ordinal < 4 {
+    transition ordinal {
+        0 -> |abi|::MachineRegister::X86Rcx,
+        1 -> |abi|::MachineRegister::X86Rdx,
+        2 -> |abi|::MachineRegister::X86R8,
+        _ -> |abi|::MachineRegister::X86R9
+    }
+}
+
+machine x64_call_entry() -> |abi|::BoundaryEntryPlan {
+    mutable plan: |abi|::BoundaryEntryPlan;
+    plan.call.stack_alignment = 16;
+    plan.call.shadow_bytes = 32;
+    plan.call.entry_control = |abi|::EntryControl::CallReturn;
+    plan.call.ordinary_clobbers.registers[0] = |abi|::MachineRegister::X86Rax;
+    plan.call.ordinary_clobbers.registers[1] = |abi|::MachineRegister::X86Rcx;
+    plan.call.ordinary_clobbers.registers[2] = |abi|::MachineRegister::X86Rdx;
+    plan.call.ordinary_clobbers.registers[3] = |abi|::MachineRegister::X86R8;
+    plan.call.ordinary_clobbers.registers[4] = |abi|::MachineRegister::X86R9;
+    plan.call.ordinary_clobbers.registers[5] = |abi|::MachineRegister::X86R10;
+    plan.call.ordinary_clobbers.registers[6] = |abi|::MachineRegister::X86R11;
+    plan.call.ordinary_clobbers.registers[7] = |abi|::MachineRegister::X86Xmm { index: 0 };
+    plan.call.ordinary_clobbers.registers[8] = |abi|::MachineRegister::X86Xmm { index: 1 };
+    plan.call.ordinary_clobbers.registers[9] = |abi|::MachineRegister::X86Xmm { index: 2 };
+    plan.call.ordinary_clobbers.registers[10] = |abi|::MachineRegister::X86Xmm { index: 3 };
+    plan.call.ordinary_clobbers.registers[11] = |abi|::MachineRegister::X86Xmm { index: 4 };
+    plan.call.ordinary_clobbers.registers[12] = |abi|::MachineRegister::X86Xmm { index: 5 };
+    plan.call.ordinary_clobbers.register_count = 13;
+    plan.state.initial_regime = |abi|::MachineRegime::X86Long64;
+    plan.state.permitted_transitive_use.general_registers = true;
+    plan.state.permitted_transitive_use.vector_registers = true;
+    plan.state.permitted_transitive_use.flags = true;
+    plan.state.stack = |abi|::EntryStack::ProviderSelected;
+    plan.state.preemption = |abi|::Preemption::NotApplicable;
+    plan
+}
+
+machine x64_reg_place(bytes: u64, register: |abi|::MachineRegister) -> |abi|::ValuePlacement {
+    mutable place: |abi|::ValuePlacement;
+    place.shape = |abi|::AbiValueShape { class: |abi|::AbiValueClass::Integer, byte_size: bytes, alignment: bytes };
+    place.location_count = 1;
+    place.locations[0] = |abi|::ValueLocation::Register {
+        register: register, value_byte_offset: 0, byte_size: bytes
+    };
+    place
+}
+
+// Microsoft x64 flat DLL calling policy supporting up to 12 scalar/reference
+// arguments (4 in RCX/RDX/R8/R9 + up to 8 on the stack at [rsp + 32 + 8*k])
+// and either Unit or a 32/64-bit integer result in RAX.
+// Needed for `d3d11.dll!D3D11CreateDeviceAndSwapChain` (12 parameters).
+public Win64DllCalling satisfies |abi|::CallingPolicy {
+    machine plan(signature: |abi|::BoundarySignature) -> |abi|::BoundaryPlanResult {
+        mutable plan: |abi|::BoundaryEntryPlan = x64_call_entry();
+        plan.state.permitted_transitive_use.control_state = true;
+        let accepted: bool8 = win64_dll_signature(@signature, @mutable plan);
+        transition accepted {
+            true -> |abi|::BoundaryPlanResult::Accepted { plan: plan },
+            _ -> |abi|::BoundaryPlanResult::Rejected { reason: |abi|::CallingPolicyRejection {
+                reason: "expected 0..12 scalar/reference arguments, Unit or 32/64-bit integer result, and no callbacks" as + |abi|::Utf8
+            } }
+        }
+    }
+}
+
+// Microsoft x64 COM vtable calling policy:
+// - parameter 0 is a dispatch-only borrow of the COM vtable (`@Vtbl`),
+// - parameters 1..=10 are the COM `this` pointer plus up to 9 method arguments,
+//   placed in RCX, RDX, R8, R9 and stack `[rsp + 32 + 8*k]`,
+// - result is either Unit (`void`) or a 32/64-bit integer (`HRESULT` / `ULONG`) in RAX.
+public Win64ComCalling satisfies |abi|::CallingPolicy {
+    machine plan(signature: |abi|::BoundarySignature) -> |abi|::BoundaryPlanResult {
+        mutable plan: |abi|::BoundaryEntryPlan = x64_call_entry();
+        plan.state.permitted_transitive_use.control_state = true;
+        let accepted: bool8 = win64_com_signature(@signature, @mutable plan);
+        transition accepted {
+            true -> |abi|::BoundaryPlanResult::Accepted { plan: plan },
+            _ -> |abi|::BoundaryPlanResult::Rejected { reason: |abi|::CallingPolicyRejection {
+                reason: "expected dispatch-only COM vtable borrow, 1..10 scalar/reference arguments, Unit or 32/64-bit integer result" as + |abi|::Utf8
+            } }
+        }
+    }
+}
+
+machine win64_stack_place(slot: u64, bytes: u64) -> |abi|::ValuePlacement
+requires slot >= 4, slot < 12 {
+    mutable place: |abi|::ValuePlacement;
+    place.shape = |abi|::AbiValueShape {
+        class: |abi|::AbiValueClass::Integer, byte_size: bytes, alignment: bytes
+    };
+    place.location_count = 1;
+    place.locations[0] = |abi|::ValueLocation::Stack {
+        stack_byte_offset: 32 + (slot - 4) * 8,
+        value_byte_offset: 0,
+        byte_size: bytes,
+        alignment: 8
+    };
+    place
+}
+
+machine win64_dll_signature(signature: @|abi|::BoundarySignature,
+    plan: @mutable |abi|::BoundaryEntryPlan) -> bool8 {
+    transition signature.parameter_count == signature.native_parameter_count
+        && signature.parameter_count <= 12
+        && signature.callback_binder_count == 0
+        && signature.callback_demand_count == 0 {
+        true -> completion(signature, plan),
+        _ -> false
+    }
+    machine completion(signature: @|abi|::BoundarySignature, plan: @mutable |abi|::BoundaryEntryPlan) -> bool8
+    requires signature.parameter_count <= 12 {
+        plan.call.parameter_count = signature.parameter_count;
+        transition signature.has_result {
+            true -> result_index(signature, plan),
+            _ -> win64_dll_params(signature, plan, 0, 12)
+        }
+    }
+    machine result_index(signature: @|abi|::BoundarySignature, plan: @mutable |abi|::BoundaryEntryPlan) -> bool8 {
+        transition signature.result < signature.shape_count && signature.result < 256 {
+            true -> result_shape(signature, plan, @signature.shapes[signature.result]),
+            _ -> false
+        }
+    }
+    machine result_shape(signature: @|abi|::BoundarySignature, plan: @mutable |abi|::BoundaryEntryPlan,
+        shape: @|abi|::ValueShape) -> bool8 {
+        transition shape.class {
+            |abi|::ValueClass::Integer -> result_size(signature, plan, shape),
+            |abi|::ValueClass::Reference -> result_size(signature, plan, shape),
+            _ -> false
+        }
+    }
+    machine result_size(signature: @|abi|::BoundarySignature, plan: @mutable |abi|::BoundaryEntryPlan,
+        shape: @|abi|::ValueShape) -> bool8 {
+        transition (shape.byte_size == 4 || shape.byte_size == 8) && shape.alignment == shape.byte_size {
+            true -> result_place(signature, plan, shape),
+            _ -> false
+        }
+    }
+    machine result_place(signature: @|abi|::BoundarySignature, plan: @mutable |abi|::BoundaryEntryPlan,
+        shape: @|abi|::ValueShape) -> bool8 {
+        plan.call.has_result = true;
+        plan.call.result = x64_reg_place(shape.byte_size, |abi|::MachineRegister::X86Rax);
+        win64_dll_params(signature, plan, 0, 12)
+    }
+}
+
+machine win64_check_param(signature: @|abi|::BoundarySignature,
+    plan: @mutable |abi|::BoundaryEntryPlan, ordinal: u64, slot: u64) -> bool8
+requires ordinal < 12, slot < 12 {
+    let root: u64 = signature.parameters[ordinal];
+    transition root < signature.shape_count && root < 256 {
+        true -> check_shape(signature, plan, slot, @signature.shapes[root]),
+        _ -> false
+    }
+    machine check_shape(signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan, slot: u64,
+        shape: @|abi|::ValueShape) -> bool8
+    requires slot < 12 {
+        transition shape.class {
+            |abi|::ValueClass::Integer -> check_int(plan, slot, shape),
+            |abi|::ValueClass::Reference -> check_ref(plan, slot, shape),
+            |abi|::ValueClass::Float -> check_float(plan, slot, shape),
+            _ -> false
+        }
+    }
+    machine check_float(plan: @mutable |abi|::BoundaryEntryPlan, slot: u64,
+        shape: @|abi|::ValueShape) -> bool8
+    requires slot < 12 {
+        transition (shape.byte_size == 4 || shape.byte_size == 8) && shape.alignment == shape.byte_size && slot < 4 {
+            true -> do_xmm(plan, slot, shape.byte_size),
+            _ -> false
+        }
+    }
+    machine do_xmm(plan: @mutable |abi|::BoundaryEntryPlan, slot: u64, bytes: u64) -> bool8
+    requires slot < 4 {
+        mutable place: |abi|::ValuePlacement;
+        place.shape = |abi|::AbiValueShape { class: |abi|::AbiValueClass::Float, byte_size: bytes, alignment: bytes };
+        place.location_count = 1;
+        place.locations[0] = |abi|::ValueLocation::Register {
+            register: |abi|::MachineRegister::X86Xmm { index: slot }, value_byte_offset: 0, byte_size: bytes
+        };
+        plan.call.parameters[slot] = place;
+        true
+    }
+    machine check_int(plan: @mutable |abi|::BoundaryEntryPlan, slot: u64,
+        shape: @|abi|::ValueShape) -> bool8
+    requires slot < 12 {
+        transition (shape.byte_size == 4 || shape.byte_size == 8) && shape.alignment == shape.byte_size {
+            true -> do_place(plan, slot, shape.byte_size),
+            _ -> false
+        }
+    }
+    machine check_ref(plan: @mutable |abi|::BoundaryEntryPlan, slot: u64,
+        shape: @|abi|::ValueShape) -> bool8
+    requires slot < 12 {
+        transition shape.byte_size == 8 && shape.alignment == 8 {
+            true -> do_place(plan, slot, 8),
+            _ -> false
+        }
+    }
+    machine do_place(plan: @mutable |abi|::BoundaryEntryPlan, slot: u64, bytes: u64) -> bool8
+    requires slot < 12 {
+        transition slot < 4 {
+            true -> do_reg(plan, slot, bytes),
+            _ -> do_stk(plan, slot, bytes)
+        }
+    }
+    machine do_reg(plan: @mutable |abi|::BoundaryEntryPlan, slot: u64, bytes: u64) -> bool8
+    requires slot < 4 {
+        plan.call.parameters[slot] = x64_reg_place(bytes, x64_arg_register(slot));
+        true
+    }
+    machine do_stk(plan: @mutable |abi|::BoundaryEntryPlan, slot: u64, bytes: u64) -> bool8
+    requires slot >= 4, slot < 12 {
+        plan.call.parameters[slot] = win64_stack_place(slot, bytes);
+        true
+    }
+}
+
+machine win64_param_opt(signature: @|abi|::BoundarySignature,
+    plan: @mutable |abi|::BoundaryEntryPlan, ordinal: u64, slot: u64) -> bool8
+requires ordinal < 12, slot < 12 {
+    transition ordinal < signature.parameter_count {
+        true -> win64_check_param(signature, plan, ordinal, slot),
+        _ -> true
+    }
+}
+
+machine win64_dll_params(signature: @|abi|::BoundarySignature,
+    plan: @mutable |abi|::BoundaryEntryPlan, _ordinal: u64, _remaining: u64) -> bool8 {
+    let ok0: bool8 = win64_param_opt(signature, plan, 0, 0);
+    let ok1: bool8 = ok0 && win64_param_opt(signature, plan, 1, 1);
+    let ok2: bool8 = ok1 && win64_param_opt(signature, plan, 2, 2);
+    let ok3: bool8 = ok2 && win64_param_opt(signature, plan, 3, 3);
+    let ok4: bool8 = ok3 && win64_param_opt(signature, plan, 4, 4);
+    let ok5: bool8 = ok4 && win64_param_opt(signature, plan, 5, 5);
+    let ok6: bool8 = ok5 && win64_param_opt(signature, plan, 6, 6);
+    let ok7: bool8 = ok6 && win64_param_opt(signature, plan, 7, 7);
+    let ok8: bool8 = ok7 && win64_param_opt(signature, plan, 8, 8);
+    let ok9: bool8 = ok8 && win64_param_opt(signature, plan, 9, 9);
+    let ok10: bool8 = ok9 && win64_param_opt(signature, plan, 10, 10);
+    ok10 && win64_param_opt(signature, plan, 11, 11)
+}
+
+machine win64_com_signature(signature: @|abi|::BoundarySignature,
+    plan: @mutable |abi|::BoundaryEntryPlan) -> bool8 {
+    transition signature.parameter_count >= 2 && signature.parameter_count <= 11
+        && signature.parameter_count == signature.native_parameter_count
+        && signature.callback_binder_count == 0
+        && signature.callback_demand_count == 0 {
+        true -> dispatch_table(signature, plan, signature.parameters[0]),
+        _ -> false
+    }
+    machine dispatch_table(signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan, table_root: u64) -> bool8
+    requires signature.parameter_count >= 2, signature.parameter_count <= 11 {
+        transition table_root < signature.shape_count && table_root < 256 {
+            true -> check_table(signature, plan, @signature.shapes[table_root]),
+            _ -> false
+        }
+    }
+    machine check_table(signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan, shape: @|abi|::ValueShape) -> bool8
+    requires signature.parameter_count >= 2, signature.parameter_count <= 11 {
+        transition shape.class {
+            |abi|::ValueClass::Reference -> check_table_size(signature, plan, shape),
+            _ -> false
+        }
+    }
+    machine check_table_size(signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan, shape: @|abi|::ValueShape) -> bool8
+    requires signature.parameter_count >= 2, signature.parameter_count <= 11 {
+        transition shape.byte_size == 8 && shape.alignment == 8 {
+            true -> setup_table(signature, plan),
+            _ -> false
+        }
+    }
+    machine setup_table(signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan) -> bool8
+    requires signature.parameter_count >= 2, signature.parameter_count <= 11 {
+        plan.table_arguments = |abi|::TableArguments::DispatchOnly {
+            parameter: signature.native_parameters[0].identity,
+        };
+        plan.call.parameter_count = signature.parameter_count - 1;
+        transition signature.has_result {
+            true -> result_index(signature, plan),
+            _ -> win64_com_params(signature, plan, 1, 10)
+        }
+    }
+    machine result_index(signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan) -> bool8
+    requires signature.parameter_count >= 2, signature.parameter_count <= 11 {
+        transition signature.result < signature.shape_count && signature.result < 256 {
+            true -> result_shape(signature, plan, @signature.shapes[signature.result]),
+            _ -> false
+        }
+    }
+    machine result_shape(signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan, shape: @|abi|::ValueShape) -> bool8
+    requires signature.parameter_count >= 2, signature.parameter_count <= 11 {
+        transition shape.class {
+            |abi|::ValueClass::Integer -> result_size(signature, plan, shape),
+            _ -> false
+        }
+    }
+    machine result_size(signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan, shape: @|abi|::ValueShape) -> bool8
+    requires signature.parameter_count >= 2, signature.parameter_count <= 11 {
+        transition (shape.byte_size == 4 || shape.byte_size == 8) && shape.alignment == shape.byte_size {
+            true -> place_result(signature, plan, shape),
+            _ -> false
+        }
+    }
+    machine place_result(signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan, shape: @|abi|::ValueShape) -> bool8
+    requires signature.parameter_count >= 2, signature.parameter_count <= 11 {
+        plan.call.has_result = true;
+        plan.call.result = x64_reg_place(shape.byte_size, |abi|::MachineRegister::X86Rax);
+        win64_com_params(signature, plan, 1, 10)
+    }
+}
+
+machine win64_com_params(signature: @|abi|::BoundarySignature,
+    plan: @mutable |abi|::BoundaryEntryPlan, _ordinal: u64, _remaining: u64) -> bool8 {
+    let ok0: bool8 = win64_param_opt(signature, plan, 1, 0);
+    let ok1: bool8 = ok0 && win64_param_opt(signature, plan, 2, 1);
+    let ok2: bool8 = ok1 && win64_param_opt(signature, plan, 3, 2);
+    let ok3: bool8 = ok2 && win64_param_opt(signature, plan, 4, 3);
+    let ok4: bool8 = ok3 && win64_param_opt(signature, plan, 5, 4);
+    let ok5: bool8 = ok4 && win64_param_opt(signature, plan, 6, 5);
+    let ok6: bool8 = ok5 && win64_param_opt(signature, plan, 7, 6);
+    let ok7: bool8 = ok6 && win64_param_opt(signature, plan, 8, 7);
+    let ok8: bool8 = ok7 && win64_param_opt(signature, plan, 9, 8);
+    ok8 && win64_param_opt(signature, plan, 10, 9)
+}

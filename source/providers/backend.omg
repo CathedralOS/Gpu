@@ -62,6 +62,17 @@ public boundary trait Resources {
     ) -> bool8
         reaches |unsafe|::ForeignCodeExecution;
 
+    machine upload_region(
+        texture: @|gpu|::Texture,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        rgba: @[u8],
+        stride_bytes: u64
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
     machine readback(
         texture: @|gpu|::Texture,
         bgra: @mutable [u8]
@@ -76,6 +87,13 @@ public boundary trait Resources {
     machine create_buffer(
         device: @|gpu|::Device,
         buffer: @mutable |gpu|::Buffer,
+        words: @[u32]
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine update_buffer(
+        buffer: @|gpu|::Buffer,
+        offset_bytes: u64,
         words: @[u32]
     ) -> bool8
         reaches |unsafe|::ForeignCodeExecution;
@@ -136,6 +154,11 @@ public boundary trait Encoder {
         reaches |unsafe|::ForeignCodeExecution;
 
     machine complete(
+        stream: @mutable |storage|::Stream
+    ) -> bool8
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine submit(
         stream: @mutable |storage|::Stream
     ) -> bool8
         reaches |unsafe|::ForeignCodeExecution;

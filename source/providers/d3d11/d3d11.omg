@@ -1,0 +1,434 @@
+// Direct3D 11 Encoder & Presentation providers for CathedralOS/Gpu (Windows x86_64).
+use {omega}/language/core/authority/presentation_authority.omg as presentation;
+use {omega}/language/core/float/float_operations.omg as floats;
+use {omega}/language/core/memory/unsafe.omg as trust;
+use {omega}/language/core/numeric/numeric_conversion.omg as cv;
+use contracts/commands.omg;
+use gpu.omg;
+use providers/backend.omg;
+use providers/d3d11/com.omg as com;
+use {gpu_storage}/storage.omg;
+
+const D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST: u32 = 4u32;
+const DXGI_FORMAT_R32_UINT: u32 = 42u32;
+const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87u32;
+const D3D11_MAP_WRITE_DISCARD: u32 = 4u32;
+const D3D11_CLEAR_DEPTH: u32 = 1u32;
+
+machine u32_to_f32(
+    v: u32
+) -> f32 {
+    |floats|::F32::from_i32(|cv|::narrow_u32_to_i32_saturating(v))
+}
+
+machine begin_rt(
+    device: @|gpu|::Device,
+    stream: @mutable |storage|::Stream,
+    rtv: u64,
+    dsv: u64,
+    width: u32,
+    height: u32,
+    drawable: u64,
+    clear_color: bool8,
+    clear_depth: bool8
+) -> bool8
+    reaches |trust|::ForeignCodeExecution
+{
+    let out: bool8 = match device.queue == 0u64 || (rtv == 0u64 && dsv == 0u64) {
+        true -> false,
+        false -> {
+            let cvt: @|com|::ID3D11DeviceContextVtbl in |com|::ID3D11DeviceContextVtblFields::ContextVtbl = |com|::ComTableIssuer::issue_context(|com|::com_vtbl_address(device.queue), 0u64, 0u64);
+            mutable rtv_arr: [u64; 1] = [rtv];
+            let n_rtv: u32 = match rtv != 0u64 { true -> 1u32, false -> 0u32 };
+            |com|::D3D11Context::om_set_render_targets(cvt, device.queue, n_rtv, address_of(@rtv_arr[0]) as u64, dsv);
+            match clear_color && rtv != 0u64 {
+                true -> {
+                    let zero: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32];
+                    |com|::D3D11Context::clear_render_target_view(cvt, device.queue, rtv, @zero[0]);
+                },
+                false -> {}
+            };
+            match clear_depth && dsv != 0u64 {
+                true -> |com|::D3D11Context::clear_depth_stencil_view(cvt, device.queue, dsv, D3D11_CLEAR_DEPTH, 1.0f32, 0u32),
+                false -> {}
+            };
+            mutable vp: |com|::D3D11Viewport;
+            vp.top_left_x = 0.0f32;
+            vp.top_left_y = 0.0f32;
+            vp.width = u32_to_f32(width);
+            vp.height = u32_to_f32(height);
+            vp.min_depth = 0.0f32;
+            vp.max_depth = 1.0f32;
+            |com|::D3D11Context::rs_set_viewports(cvt, device.queue, 1u32, @vp);
+            mutable sc_rect: |com|::D3D11Rect;
+            sc_rect.left = 0;
+            sc_rect.top = 0;
+            sc_rect.right = |cv|::narrow_u32_to_i32_saturating(width);
+            sc_rect.bottom = |cv|::narrow_u32_to_i32_saturating(height);
+            |com|::D3D11Context::rs_set_scissor_rects(cvt, device.queue, 1u32, @sc_rect);
+            match device.raster_state != 0u64 {
+                true -> |com|::D3D11Context::rs_set_state(cvt, device.queue, device.raster_state),
+                false -> {}
+            };
+            match device.sampler != 0u64 {
+                true -> {
+                    let smp: [u64; 1] = [device.sampler];
+                    |com|::D3D11Context::ps_set_samplers(cvt, device.queue, 0u32, 1u32, @smp[0]);
+                },
+                false -> {}
+            };
+            |com|::D3D11Context::ia_set_primitive_topology(cvt, device.queue, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            stream.commands = device.queue;
+            stream.encoder = device.handle;
+            stream.drawable = drawable;
+            stream.attachment = rtv;
+            stream.inline_cb = device.inline_cb;
+            true
+        }
+    };
+    out
+}
+
+machine upload_inline_cb(
+    stream: @|storage|::Stream,
+    words: @[u32],
+    slot: u32,
+    is_vertex: bool8
+) -> bool8
+    reaches |trust|::ForeignCodeExecution
+{
+    let out: bool8 = match stream.inline_cb != 0u64 && words.length > 0u64 && words.length <= 1024u64 {
+        false -> false,
+        true -> {
+            let cvt: @|com|::ID3D11DeviceContextVtbl in |com|::ID3D11DeviceContextVtblFields::ContextVtbl = |com|::ComTableIssuer::issue_context(|com|::com_vtbl_address(stream.commands), 0u64, 0u64);
+            mutable mapped: |com|::D3D11MappedSubresource;
+            let hr: i32 = |com|::D3D11Context::map(cvt, stream.commands, stream.inline_cb, 0u32, D3D11_MAP_WRITE_DISCARD, 0u32, @mutable mapped);
+            match hr >= 0 {
+                false -> false,
+                true -> {
+                    _ = |com|::NtdllMem::copy_mem(mapped.p_data as u64, address_of(@words[0]) as u64, words.length *| 4u64);
+                    |com|::D3D11Context::unmap(cvt, stream.commands, stream.inline_cb, 0u32);
+                    let cb: [u64; 1] = [stream.inline_cb];
+                    match is_vertex {
+                        true -> |com|::D3D11Context::vs_set_constant_buffers(cvt, stream.commands, slot, 1u32, @cb[0]),
+                        false -> |com|::D3D11Context::ps_set_constant_buffers(cvt, stream.commands, slot, 1u32, @cb[0])
+                    };
+                    true
+                }
+            }
+        }
+    };
+    out
+}
+
+public D3D11Encoder satisfies |backend|::Encoder {
+    machine begin_pass(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        target: @|gpu|::Texture,
+        clear: bool8
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution
+    {
+        begin_rt(device, stream, target.rtv, 0u64, target.width, target.height, 0u64, clear, false)
+    }
+
+    machine begin_pass_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        target: @|gpu|::Texture,
+        depth_target: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution
+    {
+        begin_rt(device, stream, target.rtv, depth_target.rtv, target.width, target.height, 0u64, clear_color, clear_depth)
+    }
+
+    machine begin_pass_depth_only(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        depth_target: @|gpu|::Texture,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution
+    {
+        begin_rt(device, stream, 0u64, depth_target.rtv, depth_target.width, depth_target.height, 0u64, false, clear_depth)
+    }
+
+    machine begin_pass_msaa_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        target: @|gpu|::Texture,
+        msaa_color: @|gpu|::Texture,
+        msaa_depth: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution
+    {
+        begin_rt(device, stream, msaa_color.rtv, msaa_depth.rtv, target.width, target.height, 0u64, clear_color, clear_depth)
+    }
+
+    machine encode(
+        stream: @|storage|::Stream,
+        command: |commands|::Command
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution
+    {
+        let cvt: @|com|::ID3D11DeviceContextVtbl in |com|::ID3D11DeviceContextVtblFields::ContextVtbl = |com|::ComTableIssuer::issue_context(|com|::com_vtbl_address(stream.commands), 0u64, 0u64);
+        let out: bool8 = match command {
+            |commands|::Command::Pipeline { pipeline } -> {
+                |com|::D3D11Context::vs_set_shader(cvt, stream.commands, pipeline.handle, 0u64, 0u32);
+                |com|::D3D11Context::ps_set_shader(cvt, stream.commands, pipeline.ps, 0u64, 0u32);
+                |com|::D3D11Context::om_set_blend_state(cvt, stream.commands, pipeline.blend_state, 0u64, 0xFFFF_FFFFu32);
+                match pipeline.depth_state != 0u64 {
+                    true -> |com|::D3D11Context::om_set_depth_stencil_state(cvt, stream.commands, pipeline.depth_state, 0u32),
+                    false -> {}
+                };
+                true
+            },
+            |commands|::Command::Texture { slot, texture } -> {
+                let srv: [u64; 1] = [texture.srv];
+                |com|::D3D11Context::ps_set_shader_resources(cvt, stream.commands, slot, 1u32, @srv[0]);
+                true
+            },
+            |commands|::Command::Buffer { slot, buffer, offset } -> {
+                let srv: [u64; 1] = [buffer.srv];
+                |com|::D3D11Context::vs_set_shader_resources(cvt, stream.commands, slot, 1u32, @srv[0]);
+                true
+            },
+            |commands|::Command::FragmentBuffer { slot, buffer, offset } -> {
+                let srv: [u64; 1] = [buffer.srv];
+                |com|::D3D11Context::ps_set_shader_resources(cvt, stream.commands, slot, 1u32, @srv[0]);
+                true
+            },
+            |commands|::Command::VertexWords { slot, words } -> upload_inline_cb(stream, words, slot, true),
+            |commands|::Command::FragmentWords { slot, words } -> upload_inline_cb(stream, words, slot, false),
+            |commands|::Command::Scissor { x, y, width, height } -> {
+                mutable r: |com|::D3D11Rect;
+                r.left = |cv|::narrow_u32_to_i32_saturating(x);
+                r.top = |cv|::narrow_u32_to_i32_saturating(y);
+                r.right = |cv|::narrow_u32_to_i32_saturating(x +| width);
+                r.bottom = |cv|::narrow_u32_to_i32_saturating(y +| height);
+                |com|::D3D11Context::rs_set_scissor_rects(cvt, stream.commands, 1u32, @r);
+                true
+            },
+            |commands|::Command::Draw { first, count, instances } -> {
+                |com|::D3D11Context::draw_instanced(cvt, stream.commands, count, instances, first, 0u32);
+                true
+            },
+            |commands|::Command::Indexed { indices, first, count, instances } -> {
+                |com|::D3D11Context::ia_set_index_buffer(cvt, stream.commands, indices.handle, DXGI_FORMAT_R32_UINT, 0u32);
+                |com|::D3D11Context::draw_indexed_instanced(cvt, stream.commands, count, instances, first, 0, 0u32);
+                true
+            }
+        };
+        out
+    }
+
+    machine complete(
+        stream: @mutable |storage|::Stream
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution
+    {
+        let out: bool8 = match stream.commands != 0u64 {
+            true -> {
+                let cvt: @|com|::ID3D11DeviceContextVtbl in |com|::ID3D11DeviceContextVtblFields::ContextVtbl = |com|::ComTableIssuer::issue_context(|com|::com_vtbl_address(stream.commands), 0u64, 0u64);
+                |com|::D3D11Context::flush(cvt, stream.commands);
+                stream.commands = 0u64;
+                stream.encoder = 0u64;
+                stream.drawable = 0u64;
+                stream.attachment = 0u64;
+                true
+            },
+            false -> false
+        };
+        out
+    }
+
+    machine submit(
+        stream: @mutable |storage|::Stream
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution
+    {
+        let out: bool8 = match stream.commands != 0u64 {
+            true -> {
+                stream.commands = 0u64;
+                stream.encoder = 0u64;
+                stream.drawable = 0u64;
+                stream.attachment = 0u64;
+                true
+            },
+            false -> false
+        };
+        out
+    }
+
+    machine discard(
+        stream: @mutable |storage|::Stream
+    )
+        reaches |trust|::ForeignCodeExecution
+    {
+        stream.commands = 0u64;
+        stream.encoder = 0u64;
+        stream.drawable = 0u64;
+        stream.attachment = 0u64;
+    }
+}
+
+public D3D11Presentation satisfies |backend|::Presentation {
+    machine attach(
+        device: @|gpu|::Device,
+        surface: @mutable |gpu|::Surface,
+        view: u64,
+        width: u32,
+        height: u32
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let out: bool8 = match device.handle == 0u64 || view == 0u64 || surface.handle != 0u64 || width == 0u32 || height == 0u32 {
+            true -> false,
+            false -> {
+                mutable desc: |com|::DxgiSwapChainDesc;
+                desc.width = width;
+                desc.height = height;
+                desc.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                desc.sample_count = 1u32;
+                desc.buffer_usage = 32u32; // DXGI_USAGE_RENDER_TARGET_OUTPUT
+                desc.buffer_count = 2u32;
+                desc.output_window = view;
+                desc.windowed = 1;
+                desc.swap_effect = 4u32; // DXGI_SWAP_EFFECT_FLIP_DISCARD
+                mutable sc_ptr: u64 = 0u64;
+                mutable dev_tmp: u64 = 0u64;
+                mutable ctx_tmp: u64 = 0u64;
+                let hr: i32 = |com|::D3D11Dll::create_device_and_swap_chain(
+                    0u64,
+                    1u32,
+                    0u64,
+                    0u32,
+                    0u64,
+                    0u32,
+                    7u32,
+                    @desc,
+                    @mutable sc_ptr,
+                    @mutable dev_tmp,
+                    0u64,
+                    @mutable ctx_tmp
+                );
+                |com|::com_release(ctx_tmp);
+                |com|::com_release(dev_tmp);
+                match hr >= 0 && sc_ptr != 0u64 {
+                    false -> false,
+                    true -> {
+                        // IID_ID3D11Texture2D = {6f15aaf2-d208-4e89-9ab4-489535d34f9c}
+                        mutable iid: |com|::Guid;
+                        iid.data1 = 0x6f15_aaf2u32;
+                        iid.data2 = 0xd208u16;
+                        iid.data3 = 0x4e89u16;
+                        iid.data4 = [0x9au8, 0xb4u8, 0x48u8, 0x95u8, 0x35u8, 0xd3u8, 0x4fu8, 0x9cu8];
+                        mutable back_tex: u64 = 0u64;
+                        let sv: @|com|::IDXGISwapChainVtbl in |com|::IDXGISwapChainVtblFields::SwapChainVtbl = |com|::ComTableIssuer::issue_swap_chain(|com|::com_vtbl_address(sc_ptr), 0u64, 0u64);
+                        let ghr: i32 = |com|::DxgiSwapChain::get_buffer(sv, sc_ptr, 0u32, @iid, @mutable back_tex);
+                        match ghr >= 0 && back_tex != 0u64 {
+                            false -> {
+                                |com|::com_release(sc_ptr);
+                                false
+                            },
+                            true -> {
+                                mutable rtv: u64 = 0u64;
+                                let dv: @|com|::ID3D11DeviceVtbl in |com|::ID3D11DeviceVtblFields::DeviceVtbl = |com|::ComTableIssuer::issue_device(|com|::com_vtbl_address(device.handle), 0u64, 0u64);
+                                _ = |com|::D3D11Device::create_render_target_view(dv, device.handle, back_tex, 0u64, @mutable rtv);
+                                surface.handle = sc_ptr;
+                                surface.owner = device.queue;
+                                surface.view = view;
+                                surface.back_tex = back_tex;
+                                surface.back_rtv = rtv;
+                                surface.width = width;
+                                surface.height = height;
+                                true
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        out
+    }
+
+    machine detach(
+        surface: @mutable |gpu|::Surface
+    )
+        reaches |trust|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        |com|::com_release(surface.back_rtv);
+        |com|::com_release(surface.back_tex);
+        |com|::com_release(surface.handle);
+        surface.back_rtv = 0u64;
+        surface.back_tex = 0u64;
+        surface.handle = 0u64;
+        surface.owner = 0u64;
+        surface.view = 0u64;
+        surface.width = 0u32;
+        surface.height = 0u32;
+    }
+
+    machine begin_surface(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        surface: @|gpu|::Surface
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        begin_rt(device, stream, surface.back_rtv, 0u64, surface.width, surface.height, surface.handle, true, false)
+    }
+
+    machine begin_surface_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        surface: @|gpu|::Surface,
+        depth_target: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        begin_rt(device, stream, surface.back_rtv, depth_target.rtv, surface.width, surface.height, surface.handle, clear_color, clear_depth)
+    }
+
+    machine begin_surface_msaa_depth(
+        device: @|gpu|::Device,
+        stream: @mutable |storage|::Stream,
+        surface: @|gpu|::Surface,
+        msaa_color: @|gpu|::Texture,
+        msaa_depth: @|gpu|::Texture,
+        clear_color: bool8,
+        clear_depth: bool8
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        begin_rt(device, stream, msaa_color.rtv, msaa_depth.rtv, surface.width, surface.height, surface.handle, clear_color, clear_depth)
+    }
+
+    machine present(
+        stream: @mutable |storage|::Stream
+    ) -> bool8
+        reaches |trust|::ForeignCodeExecution + |presentation|::SurfacePresentation
+    {
+        let out: bool8 = match stream.drawable != 0u64 {
+            true -> {
+                let sv: @|com|::IDXGISwapChainVtbl in |com|::IDXGISwapChainVtblFields::SwapChainVtbl = |com|::ComTableIssuer::issue_swap_chain(|com|::com_vtbl_address(stream.drawable), 0u64, 0u64);
+                let hr: i32 = |com|::DxgiSwapChain::present(sv, stream.drawable, 1u32, 0u32);
+                stream.commands = 0u64;
+                stream.encoder = 0u64;
+                stream.drawable = 0u64;
+                stream.attachment = 0u64;
+                hr >= 0
+            },
+            false -> false
+        };
+        out
+    }
+}

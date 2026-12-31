@@ -16,6 +16,13 @@ data Channels {
     alpha: f64;
 }
 public data ClearColor = |c_layout|::CLayout<Channels>;
+data Rect4U64 {
+    x: u64;
+    y: u64;
+    width: u64;
+    height: u64;
+}
+public data ScissorRect = |c_layout|::CLayout<Rect4U64>;
 
 public boundary trait Native {
     machine clear(
@@ -163,5 +170,19 @@ public boundary trait Native {
         region: Region,
         level: u64
     )
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine scissor(
+        receiver: u64,
+        selector: u64,
+        rect: ScissorRect
+    )
+        reaches |unsafe|::ForeignCodeExecution;
+
+    machine copy_mem(
+        dst: u64,
+        src: u64,
+        bytes: u64
+    ) -> u64
         reaches |unsafe|::ForeignCodeExecution;
 }
